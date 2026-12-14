@@ -193,9 +193,15 @@ async function withManagedPostgresClient<T>(
   }
 }
 
+// Clients whose document table is known to exist. The production client is one
+// long-lived pool handle, so `create table if not exists` now runs once per
+// process instead of on every load and mutation.
+const ensuredManagedPostgresClients = new WeakSet<ManagedPostgresStoreQueryClient>();
+
 async function ensureManagedPostgresDocumentStore(
   client: ManagedPostgresStoreQueryClient,
 ): Promise<void> {
+  if (ensuredManagedPostgresClients.has(client)) return;
   await client.query(`
     create table if not exists packetagent_document_store (
       document_key text primary key,
@@ -206,6 +212,7 @@ async function ensureManagedPostgresDocumentStore(
       updated_at timestamptz not null default now()
     )
   `);
+  ensuredManagedPostgresClients.add(client);
 }
 
 async function loadManagedPostgresStore(
@@ -218,18 +225,23 @@ async function loadManagedPostgresStore(
     if (loaded) return loaded;
 
     return withManagedPostgresMutationRetry(async () => {
-      return withManagedPostgresTransactionClient(client, async (transactionClient) => {
-        await transactionClient.query("select pg_advisory_xact_lock(hashtext($1))", [
-          MANAGED_POSTGRES_DOCUMENT_KEY,
-        ]);
-        const existing = await readManagedPostgresStore(transactionClient, true);
-        if (existing) return existing;
+      const outcome = await withManagedPostgresTransactionClient(
+        client,
+        async (transactionClient) => {
+          await transactionClient.query("select pg_advisory_xact_lock(hashtext($1))", [
+            MANAGED_POSTGRES_DOCUMENT_KEY,
+          ]);
+          const existing = await readManagedPostgresStore(transactionClient, true);
+          if (existing) return { data: existing, seeded: false };
 
-        const seeded = seedStore();
-        await persistManagedPostgresStore(transactionClient, seeded);
-        setCachedStore(seeded, backendKey);
-        return seeded;
-      });
+          const seeded = seedStore();
+          await persistManagedPostgresStore(transactionClient, seeded);
+          return { data: seeded, seeded: true };
+        },
+      );
+      // Publish to the process cache only after the transaction committed.
+      if (outcome.seeded) setCachedStore(outcome.data, backendKey);
+      return outcome.data;
     });
   });
 }
@@ -242,16 +254,30 @@ async function mutateManagedPostgresStore<T>(
   return withManagedPostgresMutationRetry(() =>
     withManagedPostgresClient(config, async (client) => {
       await ensureManagedPostgresDocumentStore(client);
-      return withManagedPostgresTransactionClient(client, async (transactionClient) => {
-        await transactionClient.query("select pg_advisory_xact_lock(hashtext($1))", [
-          MANAGED_POSTGRES_DOCUMENT_KEY,
-        ]);
-        const data = (await readManagedPostgresStore(transactionClient, true)) ?? seedStore();
-        const result = await mutator(data);
-        await persistManagedPostgresStore(transactionClient, data);
-        setCachedStore(data, backendKey);
-        return result;
-      });
+      const outcome = await withManagedPostgresTransactionClient(
+        client,
+        async (transactionClient) => {
+          await transactionClient.query("select pg_advisory_xact_lock(hashtext($1))", [
+            MANAGED_POSTGRES_DOCUMENT_KEY,
+          ]);
+          const existing = await readManagedPostgresStore(transactionClient, true);
+          const data = existing ?? seedStore();
+          // Serialization of the document as read, so a mutator that changed
+          // nothing (e.g. an idle scheduler poll) skips rewriting the whole
+          // jsonb document and its WAL.
+          const before = existing ? JSON.stringify(existing) : null;
+          const result = await mutator(data);
+          const payload = JSON.stringify(normalizeStore(data));
+          if (payload !== before) {
+            await persistManagedPostgresStorePayload(transactionClient, payload);
+          }
+          return { result, data };
+        },
+      );
+      // Only publish to the process cache once the transaction has committed:
+      // on a commit failure readers must keep seeing the last committed state.
+      setCachedStore(outcome.data, backendKey);
+      return outcome.result;
     }),
   );
 }
@@ -363,6 +389,13 @@ async function persistManagedPostgresStore(
   client: ManagedPostgresStoreQueryClient,
   data: PacketAgentData,
 ): Promise<void> {
+  await persistManagedPostgresStorePayload(client, JSON.stringify(normalizeStore(data)));
+}
+
+async function persistManagedPostgresStorePayload(
+  client: ManagedPostgresStoreQueryClient,
+  payload: string,
+): Promise<void> {
   await client.query(
     `
       insert into packetagent_document_store (
@@ -382,7 +415,7 @@ async function persistManagedPostgresStore(
         adapter: "managed-postgres-document-store",
         foundation: "phase-50",
       }),
-      JSON.stringify(normalizeStore(data)),
+      payload,
     ],
   );
 }
