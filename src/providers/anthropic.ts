@@ -14,6 +14,7 @@ import type {
   ProviderUsage,
 } from "./types.js";
 import { parseToolInput } from "./tool-input.js";
+import { lookupModelPrice } from "./pricing.js";
 
 /** Per-request options the provider forwards to the SDK client. */
 export interface AnthropicRequestOptions {
@@ -80,9 +81,13 @@ export interface ClaudeModelId {
   minor: number;
 }
 
-/** Parses `claude-<family>-<major>[-<minor>]...` ids; null for anything else. */
+/**
+ * Parses `claude-<family>-<major>[-<minor>]...` ids; null for anything else.
+ * The minor is one or two digits, so a snapshot date such as
+ * `claude-sonnet-4-20250514` is read as 4.0, not as minor 20250514.
+ */
 export function parseClaudeModelId(model: string): ClaudeModelId | null {
-  const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?/.exec(model);
+  const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(model);
   if (!match) return null;
   const [, family, majorRaw, minorRaw] = match;
   return {
@@ -337,8 +342,15 @@ function mergeUsage(
   }
 }
 
-function priceUsage(model: string, usage: Partial<UsageCounts>): ProviderUsage {
-  const pricing = ANTHROPIC_MODEL_PRICING[model];
+/**
+ * Prices by the requested model first, then the response model, normalizing
+ * snapshot suffixes. Unpriced models report costUnknown instead of a free call.
+ */
+function priceUsage(
+  models: readonly (string | null | undefined)[],
+  usage: Partial<UsageCounts>,
+): ProviderUsage {
+  const pricing = lookupModelPrice(ANTHROPIC_MODEL_PRICING, models);
   const input = usage.input_tokens ?? 0;
   const output = usage.output_tokens ?? 0;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
@@ -351,7 +363,12 @@ function priceUsage(model: string, usage: Partial<UsageCounts>): ProviderUsage {
       1_000_000
     : 0;
   // input_tokens excludes cached tokens; report the full prompt size.
-  return { promptTokens: input + cacheRead + cacheWrite, completionTokens: output, costUsd };
+  return {
+    promptTokens: input + cacheRead + cacheWrite,
+    completionTokens: output,
+    costUsd,
+    ...(pricing ? {} : { costUnknown: true }),
+  };
 }
 
 function mapStopReason(reason: Anthropic.StopReason | null | undefined): ProviderFinishReason {
@@ -428,7 +445,7 @@ export class AnthropicProvider implements LLMProvider {
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: mapStopReason(response.stop_reason),
       ...(stopDetails ? { stopDetails } : {}),
-      usage: priceUsage(response.model, response.usage),
+      usage: priceUsage([opts.model, response.model], response.usage),
       model: response.model,
       providerName: "anthropic",
     };
@@ -453,7 +470,7 @@ export class AnthropicProvider implements LLMProvider {
     try {
       stream = await client.messages.stream(params, { signal: opts.signal });
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 
@@ -466,15 +483,23 @@ export class AnthropicProvider implements LLMProvider {
     };
     let finishReason: ProviderFinishReason | undefined;
     let stopDetails: ProviderStopDetails | undefined;
+    let responseModel: string | undefined;
+    let sawUsage = false;
+    // Input tokens arrive with message_start, so an interrupted stream still
+    // reports what the provider has already billed.
+    const partialUsage = (): { usage?: ProviderUsage } =>
+      sawUsage ? { usage: priceUsage([opts.model, responseModel], usage) } : {};
 
     try {
       for await (const event of stream) {
         if (opts.signal?.aborted) {
-          yield { error: "aborted" };
+          yield { error: "aborted", ...partialUsage() };
           return;
         }
         switch (event.type) {
           case "message_start":
+            if (event.message?.model) responseModel = event.message.model;
+            if (event.message?.usage) sawUsage = true;
             mergeUsage(usage, event.message?.usage);
             break;
           case "content_block_start": {
@@ -507,6 +532,7 @@ export class AnthropicProvider implements LLMProvider {
           case "message_delta":
             // message_delta carries cumulative output tokens; cache fields may
             // also appear here on newer API versions.
+            if (event.usage) sawUsage = true;
             mergeUsage(usage, event.usage);
             if (event.delta?.stop_reason) finishReason = mapStopReason(event.delta.stop_reason);
             stopDetails = mapStopDetails(event.delta?.stop_details) ?? stopDetails;
@@ -516,13 +542,16 @@ export class AnthropicProvider implements LLMProvider {
         }
       }
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield {
+        error: opts.signal?.aborted ? "aborted" : (error as Error).message,
+        ...partialUsage(),
+      };
       return;
     }
 
     yield {
       done: true,
-      usage: priceUsage(opts.model, usage),
+      usage: priceUsage([opts.model, responseModel], usage),
       ...(finishReason ? { finishReason } : {}),
       ...(stopDetails ? { stopDetails } : {}),
     };
