@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import { cancelJobAsync, enqueueJobAsync, findJobAsync, listJobsAsync } from "./jobs/store.js";
 import { parseCron } from "./jobs/cron.js";
 import { loadStoreAsync } from "./packetagent-store.js";
@@ -24,6 +24,25 @@ function badRequest(message: string) {
   return Object.assign(new Error(message), { status: 400 });
 }
 
+/**
+ * Job namespaces the runtime enqueues for itself. Their handlers act on
+ * instance-wide state (alert thresholds and history, metrics retention, every
+ * tenant's Workers, invitation delivery), so a workspace admin must not be able
+ * to enqueue them with a payload of their choosing through the public API.
+ */
+export const RESERVED_JOB_TYPE_PREFIXES = [
+  "alerts.",
+  "metrics.",
+  "worker.",
+  "invitation.",
+  "jobs.",
+] as const;
+
+export function isReservedJobType(type: string): boolean {
+  const normalized = type.trim().toLowerCase();
+  return RESERVED_JOB_TYPE_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
 async function validateJobInput(
   body: Partial<{
     type: string;
@@ -34,6 +53,10 @@ async function validateJobInput(
   }>,
   workspaceId: string,
 ) {
+  if (typeof body.type !== "string" || !body.type.trim()) throw badRequest("type is required");
+  if (isReservedJobType(body.type)) {
+    throw badRequest("job type is reserved for the runtime");
+  }
   if (body.scheduledAt !== undefined && Number.isNaN(Date.parse(body.scheduledAt))) {
     throw badRequest("scheduledAt must be a valid date");
   }
@@ -67,7 +90,7 @@ export const jobRoutes = new Hono();
 
 jobRoutes.get("/", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "viewer");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "viewer");
     const status = c.req.query("status") as JobStatus | undefined;
     const limit = Number(c.req.query("limit") ?? 50);
     const jobs = await listJobsAsync(workspace.id, { status, limit });
@@ -79,7 +102,7 @@ jobRoutes.get("/", async (c) => {
 
 jobRoutes.post("/", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "admin");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const body = (await c.req.json().catch(() => ({}))) as Partial<{
       type: string;
       payload: Record<string, unknown>;
@@ -87,11 +110,10 @@ jobRoutes.post("/", async (c) => {
       cron: string;
       maxAttempts: number;
     }>;
-    if (!body.type) return errorResponse(c, badRequest("type is required"));
     await validateJobInput(body, workspace.id);
     const job = await enqueueJobAsync({
       workspaceId: workspace.id,
-      type: body.type,
+      type: body.type as string,
       payload: body.payload ?? {},
       ...(body.scheduledAt ? { scheduledAt: body.scheduledAt } : {}),
       ...(body.cron ? { cron: body.cron } : {}),
@@ -105,7 +127,7 @@ jobRoutes.post("/", async (c) => {
 
 jobRoutes.get("/:id", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "viewer");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "viewer");
     const job = await findJobAsync(workspace.id, c.req.param("id"));
     if (!job) return errorResponse(c, Object.assign(new Error("not found"), { status: 404 }));
     return c.json({ job: serializeJob(job) });
@@ -116,7 +138,7 @@ jobRoutes.get("/:id", async (c) => {
 
 jobRoutes.post("/:id/cancel", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "admin");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const existing = await findJobAsync(workspace.id, c.req.param("id"));
     if (!existing) return errorResponse(c, Object.assign(new Error("not found"), { status: 404 }));
     const job = await cancelJobAsync(workspace.id, existing.id);
