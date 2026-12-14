@@ -217,6 +217,18 @@ export function useBuilderController() {
       streaming: true,
     });
     const stream = beginStream();
+    // Set once the stream delivered its result (a draft) or an error event,
+    // i.e. once this message and the mode no longer need the stream.
+    let outcomeReceived = false;
+    const failDraft = (message: string) => {
+      setError(message);
+      updateMessage(assistantId, (m) => ({
+        ...m,
+        body: { kind: "status", text: message, tone: "error" },
+        streaming: false,
+      }));
+      setMode(previousMode);
+    };
     try {
       await api.streamAppBuilderDraft(
         { prompt: nextPrompt, preset: effectivePreset },
@@ -234,6 +246,7 @@ export function useBuilderController() {
           } else if (event.type === "file-progress") {
             setFileProgress((current) => upsertFileProgress(current, event.progress));
           } else if (event.type === "draft") {
+            outcomeReceived = true;
             setFileProgress([]);
             setPrompt(event.draft.prompt || nextPrompt);
             setState({
@@ -273,28 +286,25 @@ export function useBuilderController() {
               });
             }
           } else if (event.type === "error") {
-            setError(event.error);
-            updateMessage(assistantId, (m) => ({
-              ...m,
-              body: { kind: "status", text: event.error, tone: "error" },
-              streaming: false,
-            }));
-            setMode(previousMode);
+            outcomeReceived = true;
+            failDraft(event.error);
           }
         },
         stream.signal,
       );
+      if (!outcomeReceived && !stream.signal.aborted) {
+        failDraft("The builder finished without returning a draft. Try again.");
+      }
     } catch (e) {
       // An aborted stream (unmount or superseded) is not a failure to report.
       if (stream.signal.aborted) return;
       const message = (e as Error).message;
-      setError(message);
-      updateMessage(assistantId, (m) => ({
-        ...m,
-        body: { kind: "status", text: message, tone: "error" },
-        streaming: false,
-      }));
-      setMode(previousMode);
+      if (outcomeReceived) {
+        // The draft already arrived; only the completion signal was lost.
+        pushSystemStatus(`The draft arrived, but the stream closed early: ${message}`, "warn");
+      } else {
+        failDraft(message);
+      }
     } finally {
       if (streamAbortRef.current === stream) streamAbortRef.current = null;
       if (!stream.signal.aborted) setWorking(false);
@@ -388,6 +398,17 @@ export function useBuilderController() {
     setIterPrompt("");
     setSelectedElement(null);
     const stream = beginStream();
+    // Set once the stream delivered its result (a diff) or an error event.
+    let outcomeReceived = false;
+    const failIteration = (message: string) => {
+      setError(message);
+      updateMessage(assistantId, (m) => ({
+        ...m,
+        body: { kind: "status", text: message, tone: "error" },
+        streaming: false,
+      }));
+      setMode("applied");
+    };
     try {
       await api.streamAppBuilderIteration(
         {
@@ -414,6 +435,7 @@ export function useBuilderController() {
           } else if (event.type === "file-progress") {
             setFileProgress((current) => upsertFileProgress(current, event.progress));
           } else if (event.type === "diff") {
+            outcomeReceived = true;
             setFileProgress([]);
             setState((prev) => ({ ...prev, iteration: event.iteration }));
             updateMessage(assistantId, (m) => ({
@@ -431,28 +453,25 @@ export function useBuilderController() {
               });
             }
           } else if (event.type === "error") {
-            setError(event.error);
-            updateMessage(assistantId, (m) => ({
-              ...m,
-              body: { kind: "status", text: event.error, tone: "error" },
-              streaming: false,
-            }));
-            setMode("applied");
+            outcomeReceived = true;
+            failIteration(event.error);
           }
         },
         stream.signal,
       );
+      if (!outcomeReceived && !stream.signal.aborted) {
+        failIteration("The builder finished without returning a change. Try again.");
+      }
     } catch (e) {
       // An aborted stream (unmount or superseded) is not a failure to report.
       if (stream.signal.aborted) return;
       const message = (e as Error).message;
-      setError(message);
-      updateMessage(assistantId, (m) => ({
-        ...m,
-        body: { kind: "status", text: message, tone: "error" },
-        streaming: false,
-      }));
-      setMode("applied");
+      if (outcomeReceived) {
+        // The diff already arrived; only the completion signal was lost.
+        pushSystemStatus(`The change arrived, but the stream closed early: ${message}`, "warn");
+      } else {
+        failIteration(message);
+      }
     } finally {
       if (streamAbortRef.current === stream) streamAbortRef.current = null;
       if (!stream.signal.aborted) setWorking(false);
