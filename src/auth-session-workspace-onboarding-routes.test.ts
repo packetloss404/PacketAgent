@@ -375,13 +375,25 @@ test(
         });
         assert.equal(response.status, 401);
       }
-      const buckets = loadStore().rateLimits ?? [];
+      const allBuckets = loadStore().rateLimits ?? [];
+      // One client+email bucket and one per-account bucket.
+      assert.equal(allBuckets.length, 2);
+      assert.equal(
+        allBuckets.filter((entry) => /^auth:login:account:sha256:[a-f0-9]{64}$/.test(entry.id))
+          .length,
+        1,
+      );
+      const buckets = allBuckets.filter((entry) => !entry.id.startsWith("auth:login:account:"));
       assert.equal(buckets.length, 1);
       assert.match(buckets[0]?.id ?? "", /^auth:login:sha256:[a-f0-9]{64}$/);
       assert.equal(buckets[0]?.id.includes("203.0.113.12"), false);
+      assert.equal(
+        allBuckets.some((entry) => entry.id.includes("alpha@packetagent.local")),
+        false,
+      );
       assert.deepEqual(rateLimitSqliteSnapshot(process.env.PACKETAGENT_DB_PATH), {
         appRecordRateLimits: 0,
-        buckets: 1,
+        buckets: 2,
         count: 20,
       });
 
@@ -397,7 +409,7 @@ test(
       assert.deepEqual(await limited.json(), { error: "too many requests" });
       assert.deepEqual(rateLimitSqliteSnapshot(process.env.PACKETAGENT_DB_PATH), {
         appRecordRateLimits: 0,
-        buckets: 1,
+        buckets: 2,
         count: 21,
       });
     } finally {
@@ -519,6 +531,37 @@ function rateLimitSqliteSnapshot(dbPath: string | undefined) {
   }
 }
 
+test("per-account auth bucket limits one account sprayed from many addresses", async () => {
+  const previousTrustProxy = process.env.PACKETAGENT_TRUST_PROXY;
+  const previousMax = process.env.PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS;
+  try {
+    process.env.PACKETAGENT_TRUST_PROXY = "true";
+    process.env.PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS = "3";
+    resetStoreForTests();
+    resetAppRouteSecurityForTests();
+    const app = createTestApp();
+    const attempt = (address: string, email = "alpha@packetagent.local") =>
+      app.request("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": address },
+        body: JSON.stringify({ email, password: "wrong-password" }),
+      });
+
+    for (let index = 0; index < 3; index += 1) {
+      assert.equal((await attempt(`198.51.100.${index + 1}`)).status, 401);
+    }
+    const limited = await attempt("198.51.100.200", "ALPHA@packetagent.local ");
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get("retry-after")) > 0);
+
+    // Other accounts are unaffected.
+    assert.equal((await attempt("198.51.100.201", "beta@packetagent.local")).status, 401);
+  } finally {
+    restoreEnv("PACKETAGENT_TRUST_PROXY", previousTrustProxy);
+    restoreEnv("PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS", previousMax);
+  }
+});
+
 test("rate limit client keys only trust forwarded headers when enabled", async () => {
   const previousTrustProxy = process.env.PACKETAGENT_TRUST_PROXY;
   const previousSalt = process.env.PACKETAGENT_RATE_LIMIT_KEY_SALT;
@@ -620,7 +663,8 @@ test("distributed rate limiter receives hashed auth and invitation bucket checks
     });
     assert.equal(invitationResponse.status, 400);
 
-    assert.equal(calls.length, 2);
+    // Login checks the client+email bucket and the per-account bucket.
+    assert.equal(calls.length, 3);
     assert.equal(calls[0]?.url, "https://limits.example/check");
     assert.equal(calls[0]?.headers.get("authorization"), "Bearer shared-secret");
     assert.equal(calls[0]?.body.scope, "auth:login");
@@ -628,9 +672,13 @@ test("distributed rate limiter receives hashed auth and invitation bucket checks
     assert.equal(String(calls[0]?.body.bucketId).includes("203.0.113.40"), false);
     assert.equal(calls[0]?.body.maxAttempts, 20);
     assert.equal(calls[0]?.body.windowMs, 60_000);
-    assert.equal(calls[1]?.body.scope, "invitation:create");
-    assert.match(String(calls[1]?.body.bucketId), /^invitation:create:sha256:[a-f0-9]{64}$/);
-    assert.equal(String(calls[1]?.body.bucketId).includes("203.0.113.41"), false);
+    assert.equal(calls[1]?.body.scope, "auth:login:account");
+    assert.match(String(calls[1]?.body.bucketId), /^auth:login:account:sha256:[a-f0-9]{64}$/);
+    assert.equal(calls[1]?.body.maxAttempts, 100);
+    assert.equal(calls[1]?.body.windowMs, 15 * 60_000);
+    assert.equal(calls[2]?.body.scope, "invitation:create");
+    assert.match(String(calls[2]?.body.bucketId), /^invitation:create:sha256:[a-f0-9]{64}$/);
+    assert.equal(String(calls[2]?.body.bucketId).includes("203.0.113.41"), false);
     assert.equal(
       (loadStore().rateLimits ?? []).some((entry) => entry.id.startsWith("auth:login:")),
       true,
