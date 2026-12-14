@@ -357,7 +357,10 @@ app.post("/api/app/agents/:agentId/runs", async (c) => {
       await requirePrivateWorkspaceRoleAsync(c, "member"),
       c.req.param("agentId"),
       {
-        triggerKind: body?.triggerKind,
+        // A signed-in caller always starts a manual run. Webhook and schedule
+        // triggers come from their own runtime paths; accepting them here would
+        // skip the manual tool-launch approval gate and record a system actor.
+        triggerKind: "manual",
         inputs,
         toolApproval: body?.toolApproval,
         evaluation: body?.evaluation,
