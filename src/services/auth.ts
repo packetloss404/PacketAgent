@@ -45,12 +45,14 @@ export function register(input: {
     throw httpError(400, "display name must be at least 2 characters");
 
   return mutateStore((data) => {
+    // Same gate as registerAsync: this variant is exported, so it must not
+    // become a way around the invite-only policy. Admission runs before the
+    // existence check so a caller who is not admitted cannot learn whether an
+    // address already has an account.
+    admitRegistration(data, email, input.invitationToken);
     if (data.users.some((user) => normalizeEmail(user.email) === email)) {
       throw httpError(409, "an account with that email already exists");
     }
-    // Same gate as registerAsync: this variant is exported, so it must not
-    // become a way around the invite-only policy.
-    admitRegistration(data, email, input.invitationToken);
 
     const timestamp = now();
     const userId = generateId();
@@ -139,12 +141,14 @@ export async function registerAsync(input: {
     throw httpError(400, "display name must be at least 2 characters");
 
   return mutateStoreAsync((data) => {
+    // Gate before any record is created and before the existence check: an
+    // invite-only instance must not be usable to enumerate addresses (a caller
+    // who is not admitted gets the same 403 whether or not the account exists)
+    // or to create orphaned users.
+    const admission = admitRegistration(data, email, input.invitationToken);
     if (data.users.some((user) => normalizeEmail(user.email) === email)) {
       throw httpError(409, "an account with that email already exists");
     }
-    // Gate before any record is created: an invite-only instance must not be
-    // usable to enumerate addresses or to create orphaned users.
-    const admission = admitRegistration(data, email, input.invitationToken);
 
     const timestamp = now();
     const userId = generateId();

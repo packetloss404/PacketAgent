@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { appRoutes, resetAppRouteSecurityForTests } from "./app-routes.js";
 import { SESSION_COOKIE_NAME } from "./auth-utils.js";
 import { enforcePrivateAppMutationSecurity } from "./route-security.js";
+import { register } from "./packetagent-services.js";
 import { loadStore, resetStoreForTests } from "./packetagent-store.js";
 
 // This suite asserts the shipped default, so it must not set
@@ -147,5 +148,48 @@ test("an invited address registers and lands in the inviting workspace", async (
     displayName: "Impostor",
     invitationToken: invitation.token,
   });
-  assert.equal(replay.status, 409, "the address is taken; the token is also spent");
+  // Admission runs before the existence check, so a spent token gets the same
+  // generic 403 as any other invalid token rather than revealing the account.
+  assert.equal(replay.status, 403, "the token is spent, so the caller is not admitted");
+  assert.equal(replay.payload.error, "invitation is not valid for this email address");
+});
+
+test("an existing address is indistinguishable from a stranger when not admitted", async () => {
+  resetAll();
+  const app = createTestApp();
+  const before = loadStore().users.length;
+
+  for (const invitationToken of [undefined, "not-a-real-token"]) {
+    const stranger = await registerViaApi(app, {
+      email: "stranger@example.com",
+      password: "demo12345",
+      displayName: "Stranger",
+      ...(invitationToken ? { invitationToken } : {}),
+    });
+    const existing = await registerViaApi(app, {
+      email: "ALPHA@packetagent.local",
+      password: "demo12345",
+      displayName: "Existing",
+      ...(invitationToken ? { invitationToken } : {}),
+    });
+
+    assert.equal(existing.status, 403);
+    assert.equal(existing.status, stranger.status);
+    assert.deepEqual(existing.payload, stranger.payload);
+  }
+  assert.equal(loadStore().users.length, before, "no user record may be created");
+});
+
+test("the synchronous register variant also gates admission before the existence check", () => {
+  resetAll();
+  assert.throws(
+    () =>
+      register({
+        email: "alpha@packetagent.local",
+        password: "demo12345",
+        displayName: "Existing",
+      }),
+    (error: Error & { status?: number }) =>
+      error.status === 403 && /invite-only/i.test(error.message),
+  );
 });
