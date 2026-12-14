@@ -55,6 +55,12 @@ export interface ProviderUsage {
   promptTokens: number;
   completionTokens: number;
   costUsd: number;
+  /**
+   * True when the provider returned usage for a model PacketAgent has no price
+   * for. costUsd is then 0 but is NOT a measured cost: budget enforcement must
+   * treat the call as unpriced (fail closed) rather than free.
+   */
+  costUnknown?: boolean;
 }
 
 export interface ProviderToolCall {
