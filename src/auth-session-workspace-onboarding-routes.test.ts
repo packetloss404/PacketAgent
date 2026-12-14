@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Hono } from "hono";
 import { appRoutes, resetAppRouteSecurityForTests } from "./app-routes.js";
-import { SESSION_COOKIE_NAME } from "./auth-utils.js";
+import { parseSessionCookieValue, SESSION_COOKIE_NAME } from "./auth-utils.js";
 import { enforcePrivateAppMutationSecurity } from "./route-security.js";
 import {
   PACKETAGENT_INVITATION_EMAIL_MODE_ENV,
@@ -20,6 +20,7 @@ import {
   setInvitationEmailFetchForTests,
 } from "./invitation-email-delivery.js";
 import { INVITATION_EMAIL_JOB_TYPE, login } from "./packetagent-services.js";
+import { SESSION_LAST_ACCESS_WRITE_INTERVAL_MS } from "./services/auth.js";
 import {
   clearStoreCacheForTests,
   listInvitationEmailDeliveriesIndexed,
@@ -409,6 +410,92 @@ test(
     }
   },
 );
+
+test("authenticated reads do not write the store until lastAccessedAt is stale (sqlite)", async () => {
+  const previousStore = process.env.PACKETAGENT_STORE;
+  const previousDbPath = process.env.PACKETAGENT_DB_PATH;
+  const tempDir = mkdtempSync(join(tmpdir(), "packetagent-session-touch-"));
+  const dbPath = join(tempDir, "packetagent.sqlite");
+  let observer: DatabaseSync | null = null;
+
+  try {
+    process.env.PACKETAGENT_STORE = "sqlite";
+    process.env.PACKETAGENT_DB_PATH = dbPath;
+    resetStoreForTests();
+    resetAppRouteSecurityForTests();
+    const app = createTestApp();
+
+    const loginResponse = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "alpha@packetagent.local", password: "demo12345" }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const cookie = cookieValue(loginResponse);
+    const sessionId = parseSessionCookieValue(cookie)?.sessionId;
+    assert.ok(sessionId);
+
+    // PRAGMA data_version on a long-lived connection changes whenever any
+    // other connection commits a write to the database.
+    observer = new DatabaseSync(dbPath);
+    const dataVersion = () =>
+      (observer!.prepare("pragma data_version").get() as { data_version: number }).data_version;
+    const sessionRow = () =>
+      JSON.parse(
+        (
+          observer!
+            .prepare("select payload from app_records where collection = 'sessions' and id = ?")
+            .get(sessionId) as { payload: string }
+        ).payload,
+      ) as { lastAccessedAt: string };
+
+    const freshVersion = dataVersion();
+    const freshLastAccess = sessionRow().lastAccessedAt;
+    for (let index = 0; index < 3; index += 1) {
+      const response = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+      assert.equal(response.status, 200);
+      assert.equal(((await response.json()) as { authenticated: boolean }).authenticated, true);
+    }
+    assert.equal(dataVersion(), freshVersion, "a fresh session must not trigger a store write");
+    assert.equal(sessionRow().lastAccessedAt, freshLastAccess);
+
+    const staleLastAccess = new Date(
+      Date.now() - SESSION_LAST_ACCESS_WRITE_INTERVAL_MS - 60_000,
+    ).toISOString();
+    mutateStore((data) => {
+      const session = data.sessions.find((entry) => entry.id === sessionId);
+      assert.ok(session);
+      session.lastAccessedAt = staleLastAccess;
+    });
+    const staleVersion = dataVersion();
+
+    const refreshed = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+    assert.equal(refreshed.status, 200);
+    assert.notEqual(dataVersion(), staleVersion, "a stale session must be refreshed");
+    const refreshedLastAccess = sessionRow().lastAccessedAt;
+    assert.ok(Date.parse(refreshedLastAccess) > Date.parse(staleLastAccess));
+
+    const afterRefreshVersion = dataVersion();
+    const again = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+    assert.equal(again.status, 200);
+    assert.equal(dataVersion(), afterRefreshVersion, "refresh is throttled");
+
+    // Expiry semantics are unchanged: an expired session is rejected.
+    mutateStore((data) => {
+      const session = data.sessions.find((entry) => entry.id === sessionId);
+      assert.ok(session);
+      session.expiresAt = new Date(Date.now() - 1_000).toISOString();
+    });
+    const expired = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+    assert.equal(((await expired.json()) as { authenticated: boolean }).authenticated, false);
+  } finally {
+    observer?.close();
+    clearStoreCacheForTests();
+    restoreEnv("PACKETAGENT_STORE", previousStore);
+    restoreEnv("PACKETAGENT_DB_PATH", previousDbPath);
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
 
 function rateLimitSqliteSnapshot(dbPath: string | undefined) {
   assert.ok(dbPath, "expected PACKETAGENT_DB_PATH");

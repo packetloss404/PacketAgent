@@ -2,12 +2,15 @@ import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { buildActivationSummaryCard } from "../activation/view-model";
 import {
+  clearStoreCache,
   findSessionByIdIndexed,
+  findSessionByIdIndexedAsync,
   loadStore,
   loadStoreAsync,
   mutateStore,
   mutateStoreAsync,
   recordActivity,
+  resolvePacketAgentStoreMode,
   upsertWorkspaceMembership,
 } from "../packetagent-store";
 import {
@@ -325,18 +328,73 @@ export function restoreSession(c: Context): AuthenticatedContext | null {
   return context;
 }
 
+/**
+ * How stale a session's lastAccessedAt may get before an authenticated request
+ * writes it again. lastAccessedAt is informational (expiry is driven only by
+ * expiresAt), so refreshing it on every request would turn every read into a
+ * full-store write transaction.
+ */
+export const SESSION_LAST_ACCESS_WRITE_INTERVAL_MS = 5 * 60_000;
+
+export function sessionLastAccessRefreshDue(
+  lastAccessedAt: string | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  const last = lastAccessedAt ? Date.parse(lastAccessedAt) : Number.NaN;
+  if (!Number.isFinite(last)) return true;
+  return nowMs - last >= SESSION_LAST_ACCESS_WRITE_INTERVAL_MS;
+}
+
+function usesManagedDatabaseStore(): boolean {
+  const resolution = resolvePacketAgentStoreMode();
+  return (
+    resolution.mode === "managed" ||
+    resolution.mode === "postgres" ||
+    resolution.managedDatabaseUrlKeys.length > 0
+  );
+}
+
 export async function restoreSessionAsync(c: Context): Promise<AuthenticatedContext | null> {
   const parsed = parseSessionCookieValue(getCookie(c, SESSION_COOKIE_NAME) ?? "");
   if (!parsed) return null;
 
-  return mutateStoreAsync((data) => {
-    const session = data.sessions.find((entry) => entry.id === parsed.sessionId);
-    if (!session) return null;
-    if (session.secretHash !== hashSessionSecret(parsed.secret)) return null;
-    if (new Date(session.expiresAt).getTime() <= Date.now()) return null;
-    session.lastAccessedAt = now();
-    return buildAuthenticatedContext(data, session.userId);
-  });
+  // The managed document store may be shared by several processes; read it
+  // through so a session revoked elsewhere is not honored from a stale cache.
+  // SQLite resolves the session with an indexed read straight from the
+  // database, and JSON mode is single-process.
+  if (usesManagedDatabaseStore()) clearStoreCache();
+
+  const session = await findSessionByIdIndexedAsync(parsed.sessionId);
+  if (!session) return null;
+  if (session.secretHash !== hashSessionSecret(parsed.secret)) return null;
+  if (new Date(session.expiresAt).getTime() <= Date.now()) return null;
+
+  let data = await loadStoreAsync();
+  if (!data.users.some((user) => user.id === session.userId)) {
+    // The session row is authoritative; a cached snapshot that predates the
+    // user (e.g. written by another process) is refreshed once.
+    clearStoreCache();
+    data = await loadStoreAsync();
+  }
+  const context = buildAuthenticatedContext(data, session.userId);
+
+  if (sessionLastAccessRefreshDue(session.lastAccessedAt)) {
+    await refreshSessionLastAccess(session.id);
+  }
+  return context;
+}
+
+async function refreshSessionLastAccess(sessionId: string): Promise<void> {
+  try {
+    await mutateStoreAsync((data) => {
+      const live = data.sessions.find((entry) => entry.id === sessionId);
+      // Re-check inside the transaction so concurrent requests write once.
+      if (live && sessionLastAccessRefreshDue(live.lastAccessedAt)) live.lastAccessedAt = now();
+    });
+  } catch {
+    // lastAccessedAt is informational; failing to record it (for example a
+    // busy database) must not fail an otherwise valid authenticated request.
+  }
 }
 
 export async function getPrivateBootstrap(context: AuthenticatedContext) {
