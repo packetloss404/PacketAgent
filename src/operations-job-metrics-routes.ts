@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import { listJobMetricSnapshotsAsync } from "./jobs/job-metrics-snapshot.js";
 import { redactedErrorMessage } from "./security/redaction.js";
 
@@ -7,7 +7,7 @@ export const operationsJobMetricsRoutes = new Hono();
 
 operationsJobMetricsRoutes.get("/history", async (c: Context) => {
   try {
-    requirePrivateWorkspaceRole(c, "admin");
+    await requirePrivateWorkspaceRoleAsync(c, "admin");
     const type = c.req.query("type") || undefined;
     const since = c.req.query("since") || undefined;
     const until = c.req.query("until") || undefined;

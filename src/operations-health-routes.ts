@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import { getOperationsHealthAsync } from "./operations-health.js";
 import { redactedErrorMessage } from "./security/redaction.js";
 
@@ -7,7 +7,7 @@ export const operationsHealthRoutes = new Hono();
 
 operationsHealthRoutes.get("/", async (c) => {
   try {
-    requirePrivateWorkspaceRole(c, "admin");
+    await requirePrivateWorkspaceRoleAsync(c, "admin");
     return c.json(await getOperationsHealthAsync());
   } catch (error) {
     const status = ((error as { status?: number }).status ?? 500) as 401 | 403 | 404 | 500;

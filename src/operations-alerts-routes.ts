@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import { listAlertsAsync } from "./alerts/alert-store.js";
 import type { AlertSeverity } from "./alerts/alert-engine.js";
 import { redactedErrorMessage } from "./security/redaction.js";
@@ -14,7 +14,7 @@ export const operationsAlertsRoutes = new Hono();
 
 operationsAlertsRoutes.get("/", async (c: Context) => {
   try {
-    requirePrivateWorkspaceRole(c, "admin");
+    await requirePrivateWorkspaceRoleAsync(c, "admin");
     const severityRaw = c.req.query("severity") || undefined;
     if (severityRaw !== undefined && !ALLOWED_SEVERITIES.has(severityRaw as AlertSeverity)) {
       return c.json({ error: "invalid severity" }, 400);
