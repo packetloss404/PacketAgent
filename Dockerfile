@@ -35,5 +35,10 @@ COPY --from=build --chown=packetagent:packetagent /app/web/dist ./web/dist
 
 USER packetagent
 EXPOSE 8484
+# Liveness: the process must answer HTTP within the timeout. A wedged event
+# loop (the failure mode recorded in HANDOFF.md) now marks the container
+# unhealthy instead of silently serving nothing.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8484) + '/api/health/live', { signal: AbortSignal.timeout(4000) }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 VOLUME ["/app/data"]
 CMD ["node", "--enable-source-maps", "dist/server.js"]

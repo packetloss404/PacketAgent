@@ -6,6 +6,10 @@ on:
   pull_request:
 
 # Cancel superseded runs on the same ref to save CI minutes.
+# Least privilege: CI only reads the repository.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -27,6 +31,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Production dependencies must stay free of known advisories. Dev-only
+      # findings are reviewed separately and do not block the build.
+      - name: Audit production dependencies
+        run: npm run audit:prod
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -35,6 +44,12 @@ jobs:
 
       - name: Build web
         run: npm run build:web
+
+      - name: Build server
+        run: npm run build:server
+
+      - name: Verify documentation
+        run: npm run verify:docs
 
       # The inherited warning baseline was reduced to zero, so lint is a hard
       # gate: any new error OR warning fails the build.
@@ -87,5 +102,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build image
-        run: docker build -t packetagent:ci .
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Builds the image, then boots it as the non-root, read-only runtime and
+      # waits for readiness, so a broken image fails CI instead of production.
+      - name: Build and boot image
+        run: node scripts/verify-production-image.mjs
