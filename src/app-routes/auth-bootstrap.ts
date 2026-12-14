@@ -5,6 +5,7 @@ import {
   clearCsrfCookie,
   rejectCrossOriginPrivateMutation,
 } from "../route-security.js";
+import { rejectCrossSiteAuthRequestOrThrow } from "../security/auth-request-guard.js";
 import { buildIntegrationMarketplace } from "../integration-marketplace.js";
 import {
   inspectIntegrationSandbox,
@@ -318,6 +319,7 @@ export function registerAuthBootstrapRoutes(app: Hono): void {
 
   app.post("/auth/register", async (c) => {
     try {
+      rejectCrossSiteAuthRequestOrThrow(c);
       const body = (await c.req.json()) as {
         email?: string;
         password?: string;
@@ -344,6 +346,7 @@ export function registerAuthBootstrapRoutes(app: Hono): void {
 
   app.post("/auth/login", async (c) => {
     try {
+      rejectCrossSiteAuthRequestOrThrow(c);
       const body = (await c.req.json()) as { email?: string; password?: string };
       // Combine IP + submitted email so one attacker can't exhaust the shared
       // login/register bucket and lock every account out (see clientKey()).

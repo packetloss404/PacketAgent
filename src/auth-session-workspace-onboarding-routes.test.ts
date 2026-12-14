@@ -131,6 +131,91 @@ test("login rejects invalid credentials with route-level 401 response", async ()
   assert.deepEqual(body, { error: "invalid email or password" });
 });
 
+test("login and register reject cross-site and non-JSON requests", async () => {
+  resetStoreForTests();
+  resetAppRouteSecurityForTests();
+  const app = createTestApp();
+  const usersBefore = loadStore().users.length;
+  const credentials = JSON.stringify({ email: "alpha@packetagent.local", password: "demo12345" });
+  const registration = JSON.stringify({
+    email: "csrf.victim@example.com",
+    password: "demo12345",
+    displayName: "Csrf Victim",
+  });
+
+  for (const [path, body] of [
+    ["/api/auth/login", credentials],
+    ["/api/auth/register", registration],
+  ] as const) {
+    // A cross-site HTML form post: text/plain body, foreign Origin.
+    const formPost = await app.request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        Origin: "https://evil.example",
+        Host: "localhost",
+        "Sec-Fetch-Site": "cross-site",
+      },
+      body,
+    });
+    assert.equal(formPost.status, 403, `${path} cross-site form post`);
+    assert.deepEqual(await formPost.json(), { error: "cross-origin requests are not allowed" });
+    assert.equal(formPost.headers.get("set-cookie"), null);
+
+    const foreignOrigin = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: "https://evil.example" },
+      body,
+    });
+    assert.equal(foreignOrigin.status, 403, `${path} foreign origin`);
+
+    const opaqueOrigin = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: "null" },
+      body,
+    });
+    assert.equal(opaqueOrigin.status, 403, `${path} opaque origin`);
+
+    const sameSite = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", "Sec-Fetch-Site": "same-site" },
+      body,
+    });
+    assert.equal(sameSite.status, 403, `${path} same-site sibling`);
+
+    const plainText = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body,
+    });
+    assert.equal(plainText.status, 415, `${path} text/plain`);
+    assert.deepEqual(await plainText.json(), { error: "content-type must be application/json" });
+
+    const urlEncoded = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "email=alpha%40packetagent.local&password=demo12345",
+    });
+    assert.equal(urlEncoded.status, 415, `${path} form-urlencoded`);
+  }
+
+  assert.equal(loadStore().users.length, usersBefore, "no account may be created");
+
+  // Same-origin browser sign-in keeps working.
+  const sameOrigin = await app.request("/api/auth/login", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      Origin: "http://localhost",
+      Host: "localhost",
+      "Sec-Fetch-Site": "same-origin",
+    },
+    body: credentials,
+  });
+  assert.equal(sameOrigin.status, 200);
+  assert.match(sameOrigin.headers.get("set-cookie") ?? "", new RegExp(`${SESSION_COOKIE_NAME}=`));
+});
+
 test("auth routes rate limit repeated local attempts", async () => {
   resetStoreForTests();
   resetAppRouteSecurityForTests();
