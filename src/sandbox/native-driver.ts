@@ -9,7 +9,6 @@
  */
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { EventEmitter } from "node:events";
 import type {
   SandboxChunkListener,
   SandboxDriver,
@@ -19,10 +18,11 @@ import type {
   SandboxStartSpec,
   SandboxSubscription,
 } from "./sandbox-driver.js";
+import { SandboxEventLatch } from "./sandbox-driver.js";
 
 interface NativeHandleInternal extends SandboxHandle {
   child: ChildProcessWithoutNullStreams;
-  emitter: EventEmitter;
+  events: SandboxEventLatch;
   killTimer: NodeJS.Timeout | null;
   exited: boolean;
   forcedTimeout: boolean;
@@ -112,7 +112,7 @@ export function createNativeDriver(deps: NativeDriverDeps = {}): SandboxDriver {
     },
 
     async start(spec: SandboxStartSpec): Promise<SandboxHandle> {
-      const emitter = new EventEmitter();
+      const events = new SandboxEventLatch();
       const child = spawnFn(spec.command, {
         cwd: spec.workingDir,
         env: buildChildEnv(spec.env),
@@ -124,7 +124,7 @@ export function createNativeDriver(deps: NativeDriverDeps = {}): SandboxDriver {
       const handle: NativeHandleInternal = {
         sandboxId: `native:${child.pid ?? "unknown"}`,
         child,
-        emitter,
+        events,
         killTimer: null,
         exited: false,
         forcedTimeout: false,
@@ -146,15 +146,15 @@ export function createNativeDriver(deps: NativeDriverDeps = {}): SandboxDriver {
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (data: string) => {
-        emitter.emit("chunk", { stream: "stdout", data });
+        events.chunk({ stream: "stdout", data });
       });
       child.stderr.on("data", (data: string) => {
-        emitter.emit("chunk", { stream: "stderr", data });
+        events.chunk({ stream: "stderr", data });
       });
       child.on("error", (err) => {
         if (handle.exited) return;
         handle.exited = true;
-        emitter.emit("exit", {
+        events.exit({
           exitCode: null,
           signal: null,
           errorMessage: err.message,
@@ -163,7 +163,7 @@ export function createNativeDriver(deps: NativeDriverDeps = {}): SandboxDriver {
       child.on("close", (code, signal) => {
         if (handle.exited) return;
         handle.exited = true;
-        emitter.emit("exit", {
+        events.exit({
           exitCode: typeof code === "number" ? code : null,
           signal: signal ?? null,
           ...(handle.forcedTimeout ? { errorMessage: "execution timed out" } : {}),
@@ -206,15 +206,7 @@ export function createNativeDriver(deps: NativeDriverDeps = {}): SandboxDriver {
       onChunk: SandboxChunkListener,
       onExit: SandboxExitListener,
     ): SandboxSubscription {
-      const internal = handle as NativeHandleInternal;
-      internal.emitter.on("chunk", onChunk);
-      internal.emitter.once("exit", onExit);
-      return {
-        unsubscribe() {
-          internal.emitter.off("chunk", onChunk);
-          internal.emitter.off("exit", onExit);
-        },
-      };
+      return (handle as NativeHandleInternal).events.subscribe(onChunk, onExit);
     },
   };
 }

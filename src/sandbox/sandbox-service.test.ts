@@ -591,3 +591,81 @@ test("sandbox service: preview limits are byte-based for multibyte output", asyn
 
   assert.ok(Buffer.byteLength(final?.stdoutPreview ?? "", "utf8") <= 16 * 1024);
 });
+
+test("sandbox service: an exit emitted on process.nextTick inside start() is not lost", async () => {
+  const { SandboxEventLatch } = await import("./sandbox-driver.js");
+  const store = createInMemoryStore();
+  const latches = new Map<string, InstanceType<typeof SandboxEventLatch>>();
+  const driver: SandboxDriver = {
+    id: "native",
+    async available() {
+      return true;
+    },
+    runtimes() {
+      return [{ id: "mock", ready: true }];
+    },
+    async start(): Promise<SandboxHandle> {
+      const events = new SandboxEventLatch();
+      const handle: SandboxHandle = { sandboxId: "mock:early", done: Promise.resolve() };
+      latches.set(handle.sandboxId, events);
+      process.nextTick(() =>
+        events.exit({ exitCode: null, signal: null, errorMessage: "spawn docker ENOENT" }),
+      );
+      return handle;
+    },
+    async cancel() {},
+    subscribe(handle, onChunk, onExit) {
+      return latches.get(handle.sandboxId)!.subscribe(onChunk, onExit);
+    },
+  };
+  const service = new SandboxService({
+    store,
+    dockerDriver: driver,
+    nativeDriver: driver,
+    forcedDriver: "native",
+    env: { PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX: "true" },
+  });
+  const exec = await service.startTrustedHostExec({ workspaceId: "alpha", command: "true" });
+  const final = await Promise.race([
+    service.waitForExec(exec.id),
+    new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 2_000)),
+  ]);
+  assert.notEqual(final, "hung");
+  assert.equal((final as { status: string }).status, "failed");
+  assert.equal((final as { errorMessage?: string }).errorMessage, "spawn docker ENOENT");
+  assert.equal((await service.getHealthSnapshot()).activeExecs, 0);
+});
+
+test("sandbox service: an exit emitted while the running status is persisted is handled", async () => {
+  const inner = createInMemoryStore();
+  const store = {
+    ...inner,
+    async updateExec(id: string, patch: Parameters<typeof inner.updateExec>[1]) {
+      // Yield across a macrotask so a non-latching driver can emit meanwhile.
+      if (patch.status === "running") await new Promise((resolve) => setImmediate(resolve));
+      return inner.updateExec(id, patch);
+    },
+  };
+  const driver = createMockDriver({
+    // createMockDriver emits on setImmediate after start(): during the persist.
+    behavior: (handle) => {
+      handle.emitter.emit("chunk", { stream: "stdout", data: "fast\n" });
+      handle.emitter.emit("exit", { exitCode: 0, signal: null });
+    },
+  });
+  const service = new SandboxService({
+    store,
+    dockerDriver: driver,
+    nativeDriver: driver,
+    forcedDriver: "native",
+    env: { PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX: "true" },
+  });
+  const exec = await service.startTrustedHostExec({ workspaceId: "alpha", command: "true" });
+  const final = await Promise.race([
+    service.waitForExec(exec.id),
+    new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 2_000)),
+  ]);
+  assert.notEqual(final, "hung");
+  assert.equal((final as { status: string }).status, "success");
+  assert.ok((final as { stdoutPreview?: string }).stdoutPreview?.includes("fast"));
+});
