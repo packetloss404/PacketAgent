@@ -202,3 +202,38 @@ test("app_records are written incrementally too", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("loading app_records keeps row order and merges map collections", () => {
+  // The loader used to copy the whole collection for every row (O(n^2)); the
+  // in-place accumulation must keep the exact same output.
+  const dir = mkdtempSync(join(tmpdir(), "packetagent-load-order-"));
+  const dbPath = join(dir, "packetagent.sqlite");
+  try {
+    withDatabase(dbPath, (db) => {
+      const insert = db.prepare(
+        "insert into app_records (collection, id, workspace_id, payload, updated_at) values (?, ?, ?, ?, ?)",
+      );
+      for (let index = 0; index < 300; index += 1) {
+        const id = `agent-${String(index).padStart(4, "0")}`;
+        insert.run(
+          "agents",
+          id,
+          "ws-1",
+          JSON.stringify({ id, workspaceId: "ws-1", name: id, createdAt: NOW, updatedAt: NOW }),
+          NOW,
+        );
+      }
+      insert.run("activationFacts", "ws-a", "ws-a", JSON.stringify({ "ws-a": { now: NOW } }), null);
+      insert.run("activationFacts", "ws-b", "ws-b", JSON.stringify({ "ws-b": { now: NOW } }), null);
+    });
+
+    const loaded = withDatabase(dbPath, (db) => loadSqliteStore(db));
+    assert.ok(loaded);
+    const agentIds = loaded.agents.map((agent) => agent.id);
+    assert.equal(agentIds.length, 300);
+    assert.deepEqual(agentIds, [...agentIds].sort());
+    assert.deepEqual(Object.keys(loaded.activationFacts).sort(), ["ws-a", "ws-b"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
