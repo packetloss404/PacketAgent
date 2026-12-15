@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { I } from "../../icons";
 import { useMutation } from "../../useMutation";
+import { removeMemberCopy, revokeInvitationCopy, revokeShareCopy } from "../../confirm-copy";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { MutationError } from "@/components/MutationError";
 import { api } from "@/lib/api";
 
@@ -25,8 +28,13 @@ export function MembersTab({
   const list = data?.members ?? [];
   const removeMember = useMutation((userId: string) => api.removeWorkspaceMember(userId), {
     onSuccess: () => refresh(),
+    successToast: "Member removed.",
     inlineError: true,
   });
+  const [removeTarget, setRemoveTarget] = useState<(typeof list)[number] | null>(null);
+  const removeCopy = removeTarget
+    ? removeMemberCopy(removeTarget.displayName, removeTarget.email)
+    : null;
   return (
     <div>
       <div style={{ display: "flex", alignItems: "baseline", marginBottom: 14 }}>
@@ -43,7 +51,7 @@ export function MembersTab({
         </span>
       </div>
       {loading && <div className="muted">Loading…</div>}
-      <div className="card" style={{ overflow: "hidden" }}>
+      <div className="card" style={{ overflowX: "auto" }}>
         <MutationError error={removeMember.error} />
         <table className="tbl">
           <thead>
@@ -79,7 +87,8 @@ export function MembersTab({
                       className="btn btn-sm"
                       style={{ padding: "3px 8px" }}
                       disabled={removeMember.pending}
-                      onClick={() => void removeMember.run(m.userId)}
+                      aria-label={`Remove ${m.displayName}`}
+                      onClick={() => setRemoveTarget(m)}
                     >
                       {removeMember.activeInput === m.userId ? "Removing…" : "Remove"}
                     </button>
@@ -101,6 +110,18 @@ export function MembersTab({
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={removeTarget !== null}
+        title={removeCopy?.title ?? ""}
+        description={removeCopy?.description}
+        confirmLabel={removeCopy?.confirmLabel}
+        busy={removeMember.pending}
+        onCancel={() => setRemoveTarget(null)}
+        onConfirm={() => {
+          if (!removeTarget) return;
+          void removeMember.run(removeTarget.userId).finally(() => setRemoveTarget(null));
+        }}
+      />
     </div>
   );
 }
@@ -136,13 +157,15 @@ export function InvitesTab({
       inlineError: true,
     },
   );
+  const [revokeTarget, setRevokeTarget] = useState<(typeof list)[number] | null>(null);
+  const revokeCopy = revokeTarget ? revokeInvitationCopy(revokeTarget.email) : null;
   return (
     <div>
       <h1 className="h1" style={{ fontSize: 24, marginBottom: 14 }}>
         Pending invitations
       </h1>
       {loading && <div className="muted">Loading…</div>}
-      <div className="card" style={{ overflow: "hidden" }}>
+      <div className="card" style={{ overflowX: "auto" }}>
         <MutationError error={invitationAction.error} />
         <table className="tbl">
           <thead>
@@ -198,7 +221,8 @@ export function InvitesTab({
                         className="btn btn-sm"
                         style={{ padding: "3px 8px", marginLeft: 4, color: "var(--danger)" }}
                         disabled={invitationAction.pending}
-                        onClick={() => void invitationAction.run({ kind: "revoke", id: i.id })}
+                        aria-label={`Revoke invitation for ${i.email}`}
+                        onClick={() => setRevokeTarget(i)}
                       >
                         {invitationAction.activeInput?.id === i.id &&
                         invitationAction.activeInput.kind === "revoke"
@@ -224,6 +248,20 @@ export function InvitesTab({
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        title={revokeCopy?.title ?? ""}
+        description={revokeCopy?.description}
+        confirmLabel={revokeCopy?.confirmLabel}
+        busy={invitationAction.pending}
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={() => {
+          if (!revokeTarget) return;
+          void invitationAction
+            .run({ kind: "revoke", id: revokeTarget.id })
+            .finally(() => setRevokeTarget(null));
+        }}
+      />
     </div>
   );
 }
@@ -252,6 +290,10 @@ export function SharesTab({
     successToast: "Share token revoked.",
     inlineError: true,
   });
+  const [revokeTarget, setRevokeTarget] = useState<(typeof list)[number] | null>(null);
+  const revokeCopy = revokeTarget
+    ? revokeShareCopy(revokeTarget.scope, revokeTarget.tokenPreview)
+    : null;
   return (
     <div>
       <h1 className="h1" style={{ fontSize: 24, marginBottom: 14 }}>
@@ -292,7 +334,8 @@ export function SharesTab({
               className="btn btn-sm"
               style={{ color: "var(--danger)" }}
               disabled={revokeToken.pending}
-              onClick={() => void revokeToken.run(s.id)}
+              aria-label={`Revoke ${s.scope} share token ${s.tokenPreview ?? ""}`.trim()}
+              onClick={() => setRevokeTarget(s)}
             >
               {revokeToken.activeInput === s.id ? "Revoking…" : "Revoke"}
             </button>
@@ -308,6 +351,18 @@ export function SharesTab({
           No share tokens.
         </div>
       )}
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        title={revokeCopy?.title ?? ""}
+        description={revokeCopy?.description}
+        confirmLabel={revokeCopy?.confirmLabel}
+        busy={revokeToken.pending}
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={() => {
+          if (!revokeTarget) return;
+          void revokeToken.run(revokeTarget.id).finally(() => setRevokeTarget(null));
+        }}
+      />
     </div>
   );
 }

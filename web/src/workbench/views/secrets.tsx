@@ -1,8 +1,11 @@
+import { useState } from "react";
 import { I } from "../icons";
 import { AdminToggle } from "./admin-controls";
 import { useApiData } from "../useApiData";
 import { useMutation } from "../useMutation";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { MutationError } from "@/components/MutationError";
+import { deleteSecretCopy } from "../confirm-copy";
 import { api } from "@/lib/api";
 
 export function SecretsView() {
@@ -12,8 +15,10 @@ export function SecretsView() {
     successToast: "Secret deleted.",
     inlineError: true,
   });
+  const [confirmTarget, setConfirmTarget] = useState<{ id: string; key: string } | null>(null);
   const list = envVars.data ?? [];
   const secrets = list.filter((e) => e.secret);
+  const confirmCopy = confirmTarget ? deleteSecretCopy(confirmTarget.key) : null;
 
   return (
     <div style={{ padding: "26px 28px 60px", maxWidth: 1180 }}>
@@ -23,7 +28,7 @@ export function SecretsView() {
       </p>
 
       {envVars.loading && <div className="muted">Loading…</div>}
-      <div className="card" style={{ overflow: "hidden", marginBottom: 18 }}>
+      <div className="card" style={{ overflowX: "auto", marginBottom: 18 }}>
         <MutationError error={deleteSecret.error} />
         <table className="tbl">
           <thead>
@@ -61,7 +66,8 @@ export function SecretsView() {
                     className="btn btn-sm"
                     style={{ padding: "3px 8px", color: "var(--danger)" }}
                     disabled={deleteSecret.pending}
-                    onClick={() => void deleteSecret.run(s.id)}
+                    aria-label={`Delete secret ${s.key}`}
+                    onClick={() => setConfirmTarget({ id: s.id, key: s.key })}
                   >
                     {deleteSecret.activeInput === s.id ? "Deleting…" : "Delete"}
                   </button>
@@ -78,6 +84,19 @@ export function SecretsView() {
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        open={confirmTarget !== null}
+        title={confirmCopy?.title ?? ""}
+        description={confirmCopy?.description}
+        confirmLabel={confirmCopy?.confirmLabel}
+        busy={deleteSecret.pending}
+        onCancel={() => setConfirmTarget(null)}
+        onConfirm={() => {
+          if (!confirmTarget) return;
+          void deleteSecret.run(confirmTarget.id).finally(() => setConfirmTarget(null));
+        }}
+      />
 
       <div className="card" style={{ padding: 18 }}>
         <div className="h3" style={{ fontSize: 14, marginBottom: 6 }}>
