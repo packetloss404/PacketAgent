@@ -219,6 +219,23 @@ test("the store-backed verifier accepts only active same-workspace keys over exa
     true,
     "base64url signatures are accepted",
   );
+  for (const [product, expected] of [
+    ["PacketBench", true],
+    ["PacketADE", true],
+    ["PacketChat", false],
+  ] as const) {
+    assert.equal(
+      await verify({
+        ...base,
+        workspaceId: "alpha",
+        product,
+        keyid: "packetbench:alpha",
+        sig: alphaSignature.toString("base64"),
+      }),
+      expected,
+      `a PacketBench key ${expected ? "verifies" : "never verifies"} for ${product}`,
+    );
+  }
   assert.equal(
     await verify({
       ...base,

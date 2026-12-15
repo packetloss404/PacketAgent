@@ -295,6 +295,121 @@ test("Packet-product controls reject unbound, cross-workspace, and stale targets
   assert.equal(((await stale.json()) as { code: string }).code, "conflict");
 });
 
+test("Packet-product credentials cannot reach deployments owned by another product", async () => {
+  const harness = await createHarness();
+  const deployedResponse = await requestJson(
+    harness.routes,
+    "POST",
+    "/worker-deployments",
+    packageBody(harness.v1),
+    harness.v1.idempotencyKey,
+    harness.token,
+  );
+  assert.equal(deployedResponse.status, 201);
+  const deployed = (await deployedResponse.json()) as DeploymentResponse;
+  const id = deployed.deployment.id;
+
+  for (const path of [`/worker-deployments/${id}`, `/worker-deployments/${id}/runs`]) {
+    const response = await harness.routes.request(path, {
+      headers: readHeaders(harness.chatToken),
+    });
+    assert.equal(response.status, 404, path);
+  }
+  for (const [operation, body] of [
+    ["pause", { expectedRevision: deployed.deployment.revision }],
+    ["resume", { expectedRevision: deployed.deployment.revision }],
+    ["activate", { expectedRevision: deployed.deployment.revision, startRun: false }],
+    ["revoke", { expectedRevision: deployed.deployment.revision }],
+    ["rollback", { expectedRevision: deployed.deployment.revision, targetPackageVersion: 1 }],
+  ] as const) {
+    const response = await requestJson(
+      harness.routes,
+      "POST",
+      `/worker-deployments/${id}/${operation}`,
+      body,
+      `chat-${operation}`,
+      harness.chatToken,
+    );
+    assert.equal(response.status, 404, operation);
+  }
+  assert.equal(
+    harness.data.workerDeployments.find((record) => record.id === id)?.status,
+    "deployed",
+  );
+
+  // PacketBench is the current name of the legacy PacketADE product family.
+  const benchInspect = await harness.routes.request(`/worker-deployments/${id}`, {
+    headers: readHeaders(harness.benchToken),
+  });
+  assert.equal(benchInspect.status, 200);
+});
+
+test("deploy replays of a retired package binding conflict instead of reporting success", async () => {
+  const harness = await createHarness();
+  const deployed = (await (
+    await requestJson(
+      harness.routes,
+      "POST",
+      "/worker-deployments",
+      packageBody(harness.v1),
+      harness.v1.idempotencyKey,
+      harness.token,
+    )
+  ).json()) as DeploymentResponse;
+  const v2 = packageVersion(harness.v1, 2, "Report a bounded readiness decision with v2 evidence.");
+  const updated = (await (
+    await requestJson(
+      harness.routes,
+      "PUT",
+      `/worker-deployments/${deployed.deployment.id}`,
+      { ...packageBody(v2), expectedRevision: deployed.deployment.revision },
+      v2.idempotencyKey,
+      harness.token,
+    )
+  ).json()) as DeploymentResponse;
+  const rollback = await requestJson(
+    harness.routes,
+    "POST",
+    `/worker-deployments/${updated.deployment.id}/rollback`,
+    { expectedRevision: updated.deployment.revision, targetPackageVersion: 1 },
+    "rollback-retire-v2",
+    harness.token,
+  );
+  assert.equal(rollback.status, 200);
+
+  const replay = await requestJson(
+    harness.routes,
+    "POST",
+    "/worker-deployments",
+    packageBody(v2),
+    v2.idempotencyKey,
+    harness.token,
+  );
+  assert.equal(replay.status, 409);
+  assert.equal(((await replay.json()) as { code: string }).code, "conflict");
+});
+
+test("Packet-product deploys reject vault references outside the credential ceiling", async () => {
+  const harness = await createHarness();
+  const response = await requestJson(
+    harness.routes,
+    "POST",
+    "/worker-deployments",
+    packageBody(harness.v1),
+    harness.v1.idempotencyKey,
+    harness.noCeilingToken,
+  );
+  assert.equal(response.status, 403);
+  const body = (await response.json()) as { code: string; issues: { path: string }[] };
+  assert.equal(body.code, "credential_ref_rejected");
+  assert.deepEqual(
+    body.issues.map((issue) => issue.path),
+    ["$.worker.content.credentialRefs[0]"],
+  );
+  assert.equal(harness.data.workerPackageReceipts.length, 0);
+  assert.equal(harness.data.workerDeployments.length, 0);
+});
+
 test("Packet-product route rate limits expose Retry-After without leaking bearer values", async () => {
   const harness = await createHarness({ maxAttempts: 1 });
   const response = await requestJson(
@@ -406,6 +521,7 @@ async function createHarness(options: { readonly maxAttempts?: number } = {}) {
   const issued = await trust.issueCredential({
     workspaceId: "alpha",
     subjectId: "packetade:route-test",
+    allowedCredentialRefs: ["vault:release-api"],
     allowedOperations: [
       "package.validate",
       "package.deploy",
@@ -418,6 +534,39 @@ async function createHarness(options: { readonly maxAttempts?: number } = {}) {
       "deployment.rollback",
       "deployment.revoke",
     ],
+    createdBy: { type: "user", id: "user_alpha" },
+  });
+  const allOperations = [
+    "package.validate",
+    "package.deploy",
+    "package.update",
+    "deployment.activate",
+    "deployment.inspect",
+    "deployment.list_runs",
+    "deployment.pause",
+    "deployment.resume",
+    "deployment.rollback",
+    "deployment.revoke",
+  ] as const;
+  const chat = await trust.issueCredential({
+    workspaceId: "alpha",
+    product: "PacketChat",
+    subjectId: "packetchat:route-test",
+    allowedCredentialRefs: ["vault:release-api"],
+    allowedOperations: [...allOperations],
+    createdBy: { type: "user", id: "user_alpha" },
+  });
+  const bench = await trust.issueCredential({
+    workspaceId: "alpha",
+    product: "PacketBench",
+    subjectId: "packetbench:route-test",
+    allowedOperations: ["deployment.inspect"],
+    createdBy: { type: "user", id: "user_alpha" },
+  });
+  const noCeiling = await trust.issueCredential({
+    workspaceId: "alpha",
+    subjectId: "packetade:no-ceiling-route-test",
+    allowedOperations: ["package.validate", "package.deploy"],
     createdBy: { type: "user", id: "user_alpha" },
   });
   const service = createPacketProductDeploymentService({
@@ -434,6 +583,9 @@ async function createHarness(options: { readonly maxAttempts?: number } = {}) {
   return {
     data,
     token: issued.token,
+    chatToken: chat.token,
+    benchToken: bench.token,
+    noCeilingToken: noCeiling.token,
     v1,
     routes: createWorkerPackageRoutes({ service }),
   };

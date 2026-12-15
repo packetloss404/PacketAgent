@@ -35,7 +35,7 @@ import {
   type WorkerPackageReceipt,
 } from "./trust-types.js";
 import { validateWorkerPackage } from "./validation.js";
-import type { WorkerPackage } from "./types.js";
+import { isSamePacketProductFamily, type PacketProductName, type WorkerPackage } from "./types.js";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -190,6 +190,7 @@ export function createPacketProductDeploymentService(
       workerPackage.packageId,
       workerPackage.packageVersion,
       workerPackage.integrity.digest,
+      auth.product,
     );
     if (existingBinding) {
       const response = await resolveLifecycleResponse(
@@ -197,6 +198,7 @@ export function createPacketProductDeploymentService(
         input.workspaceId,
         existingBinding,
       );
+      assertReplayableBinding(response);
       return projectResult(accepted.receipt, true, existingBinding, response);
     }
 
@@ -280,6 +282,7 @@ export function createPacketProductDeploymentService(
       loadStore,
       input.workspaceId,
       input.workerDeploymentId,
+      auth.product,
     );
     const workerPackage = requireValidatedPackage(input.workerPackage);
     if (current.binding.packageId !== workerPackage.packageId) {
@@ -302,6 +305,7 @@ export function createPacketProductDeploymentService(
       workerPackage.packageId,
       workerPackage.packageVersion,
       workerPackage.integrity.digest,
+      auth.product,
     );
     if (existingBinding) {
       const response = await resolveLifecycleResponse(
@@ -309,15 +313,7 @@ export function createPacketProductDeploymentService(
         input.workspaceId,
         existingBinding,
       );
-      // After a rollback the (packageId, version) pair is still bound to the
-      // retired deployment. Replaying that binding would report success while
-      // the live deployment keeps running the rolled-back version.
-      if (response.deployment?.status === "retired" || response.deployment?.status === "rejected") {
-        throw new WorkerLifecycleError(
-          "conflict",
-          "WorkerPackage version is bound to a retired deployment; publish a new package version to roll forward.",
-        );
-      }
+      assertReplayableBinding(response);
       return projectResult(accepted.receipt, true, existingBinding, response);
     }
     const ids = packageWorkerIds(input.workspaceId, workerPackage);
@@ -371,6 +367,7 @@ export function createPacketProductDeploymentService(
       loadStore,
       input.workspaceId,
       input.workerDeploymentId,
+      auth.product,
     );
     const response = await lifecycle.activate({
       workspaceId: input.workspaceId,
@@ -422,7 +419,7 @@ export function createPacketProductDeploymentService(
     readonly workspaceId: string;
     readonly workerDeploymentId: string;
   }): Promise<PacketProductDeploymentResult> {
-    await trust.authenticate({
+    const auth = await trust.authenticate({
       authorization: input.authorization,
       workspaceId: input.workspaceId,
       operation: "deployment.inspect",
@@ -431,6 +428,7 @@ export function createPacketProductDeploymentService(
       loadStore,
       input.workspaceId,
       input.workerDeploymentId,
+      auth.product,
     );
     return projectResult(current.receipt, false, current.binding, {
       definition: current.definition,
@@ -447,12 +445,17 @@ export function createPacketProductDeploymentService(
     },
     filters: Omit<WorkerRunListFilters, "workerDeploymentId"> = {},
   ) {
-    await trust.authenticate({
+    const auth = await trust.authenticate({
       authorization: input.authorization,
       workspaceId: input.workspaceId,
       operation: "deployment.list_runs",
     });
-    await requireBoundDeployment(loadStore, input.workspaceId, input.workerDeploymentId);
+    await requireBoundDeployment(
+      loadStore,
+      input.workspaceId,
+      input.workerDeploymentId,
+      auth.product,
+    );
     return await readModel.listRuns(input.workspaceId, {
       ...filters,
       workerDeploymentId: input.workerDeploymentId,
@@ -473,6 +476,7 @@ export function createPacketProductDeploymentService(
       loadStore,
       input.workspaceId,
       input.workerDeploymentId,
+      auth.product,
     );
     const method = operation === "deployment.pause" ? lifecycle.pause : lifecycle.resume;
     const response = await method({
@@ -506,12 +510,14 @@ export function createPacketProductDeploymentService(
       loadStore,
       input.workspaceId,
       input.workerDeploymentId,
+      auth.product,
     );
     const target = await requirePackageVersionBinding(
       loadStore,
       input.workspaceId,
       current.binding.packageId,
       input.targetPackageVersion,
+      auth.product,
     );
     const replacementDeploymentId = stableId("deployment", [
       input.workspaceId,
@@ -567,6 +573,7 @@ export function createPacketProductDeploymentService(
         loadStore,
         input.workspaceId,
         input.workerDeploymentId,
+        auth.product,
       );
       const result = await control.revokeDeployment({
         workspaceId: input.workspaceId,
@@ -712,16 +719,24 @@ async function bindDeployment(
   });
 }
 
+/**
+ * Packet-product credentials only see deployments bound by their own product
+ * family. A deployment owned by another product is reported as not found so
+ * one product cannot pause, revoke, roll back, or inspect another's Workers.
+ */
 async function requireBoundDeployment(
   loadStore: () => MaybePromise<PacketAgentData>,
   workspaceId: string,
   workerDeploymentId: string,
+  product: PacketProductName,
 ) {
   const data = await loadStore();
   validateWorkerPersistence(data);
   const binding = data.workerPackageDeployments.find(
     (record) =>
-      record.workspaceId === workspaceId && record.workerDeploymentId === workerDeploymentId,
+      record.workspaceId === workspaceId &&
+      record.workerDeploymentId === workerDeploymentId &&
+      isSamePacketProductFamily(record.actor.product, product),
   );
   if (!binding) {
     throw new WorkerLifecycleError(
@@ -737,6 +752,7 @@ async function requirePackageVersionBinding(
   workspaceId: string,
   packageId: string,
   packageVersion: number,
+  product: PacketProductName,
 ) {
   const data = await loadStore();
   validateWorkerPersistence(data);
@@ -746,7 +762,8 @@ async function requirePackageVersionBinding(
       (record) =>
         record.workspaceId === workspaceId &&
         record.packageId === packageId &&
-        record.packageVersion === packageVersion,
+        record.packageVersion === packageVersion &&
+        isSamePacketProductFamily(record.actor.product, product),
     );
   if (!binding) {
     throw fieldError(
@@ -795,6 +812,7 @@ async function findPackageBinding(
   packageId: string,
   packageVersion: number,
   packageDigest: string,
+  product: PacketProductName,
 ): Promise<WorkerPackageDeploymentRecord | undefined> {
   const data = await loadStore();
   validateWorkerPersistence(data);
@@ -804,14 +822,32 @@ async function findPackageBinding(
       record.packageId === packageId &&
       record.packageVersion === packageVersion,
   );
-  const conflict = candidates.find((record) => record.packageDigest !== packageDigest);
+  const conflict = candidates.find(
+    (record) =>
+      record.packageDigest !== packageDigest ||
+      !isSamePacketProductFamily(record.actor.product, product),
+  );
   if (conflict) {
     throw new WorkerLifecycleError(
       "conflict",
-      "WorkerPackage ID and version are already deployed with different content.",
+      "WorkerPackage ID and version are already deployed with different content or ownership.",
     );
   }
   return candidates.at(-1);
+}
+
+/**
+ * After a rollback the (packageId, version) pair is still bound to the retired
+ * deployment. Replaying that binding would report success while the live
+ * deployment keeps running another version.
+ */
+function assertReplayableBinding(response: WorkerLifecycleCommandResponse): void {
+  if (response.deployment?.status === "retired" || response.deployment?.status === "rejected") {
+    throw new WorkerLifecycleError(
+      "conflict",
+      "WorkerPackage version is bound to a retired deployment; publish a new package version to roll forward.",
+    );
+  }
 }
 
 async function resolveLifecycleResponse(
