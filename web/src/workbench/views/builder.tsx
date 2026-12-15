@@ -101,11 +101,11 @@ export function BuilderView() {
 
           <div
             data-tour="composer"
-            className="mx-auto w-full max-w-[720px] rounded-2xl border border-line bg-panel/60 backdrop-blur-sm focus-within:border-green-deep/60 transition"
+            className="mx-auto w-full max-w-[720px] rounded-2xl border border-line bg-panel/60 backdrop-blur-xs focus-within:border-green-deep/60 transition"
           >
             <textarea
               placeholder="Describe what you want to build..."
-              className="w-full resize-none bg-transparent px-5 pt-5 pb-2 text-[16px] leading-relaxed placeholder:text-silver-500 focus:outline-none min-h-[112px]"
+              className="w-full resize-none bg-transparent px-5 pt-5 pb-2 text-[16px] leading-relaxed placeholder:text-silver-500 focus:outline-hidden min-h-[112px]"
               value={prompt}
               onChange={(event) => {
                 const nextPrompt = event.target.value;

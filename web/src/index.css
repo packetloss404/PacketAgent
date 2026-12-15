@@ -1,8 +1,47 @@
 @import url("./fonts.css");
+@import "tailwindcss";
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Tailwind CSS 4 reads the existing JavaScript theme (colors, fonts). */
+@config "../tailwind.config.js";
+
+/*
+ * Keep the Tailwind 3 look after the v4 upgrade. v4 does not apply the
+ * config's radius overrides to its named radius scale, and it changed several
+ * preflight defaults; these rules restore the previous values. The radii are
+ * inlined because the app's own design tokens also define --radius-* inside
+ * components, which a var() reference would pick up (see the
+ * official v4 upgrade guide's compatibility notes).
+ */
+@theme inline {
+  --radius-xs: 1px;
+  --radius-sm: 1px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
+  --radius-xl: 2px;
+  --radius-2xl: 2px;
+  --radius-3xl: 2px;
+  --radius-4xl: 2px;
+}
+
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
 
 /* ====================================================================== */
 /*  DESIGN TOKENS — silver / grey foundation, green-light accent           */
