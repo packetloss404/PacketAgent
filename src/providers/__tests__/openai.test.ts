@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { OpenAIProvider, OPENAI_MODEL_PRICING, type OpenAIClient } from "../openai.js";
+import { conservativePrice } from "../pricing.js";
 
 type Create = OpenAIClient["chat"]["completions"]["create"];
 
@@ -269,7 +270,7 @@ test("apiKeyResolver null falls back to env, both null throws", async () => {
   else process.env.OPENAI_API_KEY = original;
 });
 
-test("unknown model has cost = 0", async () => {
+test("unknown model is estimated at the dearest table rates", async () => {
   const provider = new OpenAIProvider({
     apiKeyResolver: async () => "k",
     clientFactory: () =>
@@ -290,7 +291,9 @@ test("unknown model has cost = 0", async () => {
     routeKey: "agent.summary",
     messages: [{ role: "user", content: "x" }],
   });
-  assert.equal(result.usage.costUsd, 0);
+  const rate = conservativePrice(OPENAI_MODEL_PRICING);
+  assert.ok(Math.abs(result.usage.costUsd - (100 * rate.input + 50 * rate.output) / 1e6) < 1e-12);
+  assert.equal(result.usage.costUnknown, true);
 });
 
 test("signal abort short-circuits stream", async () => {
@@ -486,7 +489,10 @@ test("call() normalizes a requested dated snapshot but fails closed on re-priced
     routeKey: "r",
     messages: [{ role: "user", content: "x" }],
   });
-  assert.equal(repriced.usage.costUsd, 0);
+  const rate = conservativePrice(OPENAI_MODEL_PRICING);
+  assert.ok(
+    Math.abs(repriced.usage.costUsd - (1000 * rate.input + 1000 * rate.output) / 1e6) < 1e-12,
+  );
   assert.equal(repriced.usage.costUnknown, true);
 });
 

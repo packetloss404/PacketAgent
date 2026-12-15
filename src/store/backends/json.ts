@@ -31,12 +31,40 @@ export function jsonStoreBackend(): StoreBackend {
   };
 }
 
+/** Opt-in env var that lets a non-production server reseed over an unreadable store. */
+export const RESEED_ON_CORRUPT_ENV = "PACKETAGENT_RESEED_ON_CORRUPT";
+
+/** Thrown when the store file exists but cannot be parsed or normalized. */
+export class CorruptJsonStoreError extends Error {
+  constructor(
+    readonly dataFile: string,
+    readonly preservedPath: string,
+    readonly causeMessage: string,
+  ) {
+    super(
+      `packetagent: store file ${dataFile} could not be parsed (${causeMessage}). ` +
+        `Its bytes were preserved at ${preservedPath} and startup was refused so an empty demo store ` +
+        `with known seed logins is never served in its place. Restore a backup (or repair the preserved ` +
+        `file) to ${dataFile} and restart. For a disposable non-production store only, set ` +
+        `${RESEED_ON_CORRUPT_ENV}=true to seed a fresh store instead.`,
+    );
+    this.name = "CorruptJsonStoreError";
+  }
+}
+
+function reseedOnCorruptAllowed(): boolean {
+  if (process.env.NODE_ENV === "production") return false;
+  return process.env[RESEED_ON_CORRUPT_ENV]?.trim().toLowerCase() === "true";
+}
+
 /**
- * Read the store file. Only a missing file is seeded. A read failure (EBUSY,
- * EACCES, ...) is thrown so a transient lock can never replace real data with
- * the seed. A file that cannot be parsed or normalized is moved aside to
- * `<name>.corrupt-<timestamp>` before a fresh store is seeded, so its bytes are
- * kept for recovery instead of being silently overwritten.
+ * Read the store file. Only a missing file is seeded (first run). A read failure
+ * (EBUSY, EACCES, ...) is thrown so a transient lock can never replace real data
+ * with the seed. A file that cannot be parsed or normalized is moved aside to
+ * `<name>.corrupt-<timestamp>` so its bytes are kept for recovery, and then a
+ * {@link CorruptJsonStoreError} is thrown: the seed carries demo owner accounts
+ * with a public password, so it must never silently replace a damaged store.
+ * Outside production, `PACKETAGENT_RESEED_ON_CORRUPT=true` opts into seeding.
  */
 export function loadJsonStoreFile(): PacketAgentData {
   let text: string;
@@ -56,10 +84,13 @@ export function loadJsonStoreFile(): PacketAgentData {
   } catch (error) {
     const corruptPath = `${DATA_FILE}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
     renameSync(DATA_FILE, corruptPath);
+    const causeMessage = error instanceof Error ? error.message : String(error);
+    if (!reseedOnCorruptAllowed()) {
+      throw new CorruptJsonStoreError(DATA_FILE, corruptPath, causeMessage);
+    }
     console.error(
-      `packetagent: store file ${DATA_FILE} could not be parsed (${
-        error instanceof Error ? error.message : String(error)
-      }); moved it to ${corruptPath} and seeded a new store.`,
+      `packetagent: store file ${DATA_FILE} could not be parsed (${causeMessage}); moved it to ` +
+        `${corruptPath} and seeded a new store because ${RESEED_ON_CORRUPT_ENV}=true.`,
     );
     const seeded = seedStore();
     persistJsonStore(seeded);

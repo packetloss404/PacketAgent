@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AnthropicProvider,
+  ANTHROPIC_LONG_PROMPT_PRICING,
   ANTHROPIC_MODEL_PRICING,
   buildAnthropicRequest,
   parseClaudeModelId,
@@ -11,6 +12,7 @@ import {
   supportsSamplingParameters,
   type AnthropicClient,
 } from "../anthropic.js";
+import { conservativePrice } from "../pricing.js";
 
 type AnthropicCreate = AnthropicClient["messages"]["create"];
 
@@ -133,7 +135,7 @@ test("call() returns toolCalls for tool_use blocks", async () => {
   assert.deepEqual(result.toolCalls?.[0].input, { q: "x" });
 });
 
-test("call() unknown model has cost = 0", async () => {
+test("call() unknown model is estimated at the dearest table rates", async () => {
   const provider = new AnthropicProvider({
     apiKeyResolver: async () => "test-key",
     clientFactory: () =>
@@ -153,7 +155,9 @@ test("call() unknown model has cost = 0", async () => {
     routeKey: "agent.reasoning",
     messages: [{ role: "user", content: "x" }],
   });
-  assert.equal(result.usage.costUsd, 0);
+  const rate = conservativePrice(ANTHROPIC_MODEL_PRICING, ANTHROPIC_LONG_PROMPT_PRICING);
+  assert.ok(Math.abs(result.usage.costUsd - (100 * rate.input + 50 * rate.output) / 1e6) < 1e-12);
+  assert.equal(result.usage.costUnknown, true);
 });
 
 test("stream() yields text deltas then done with usage", async () => {
@@ -731,7 +735,14 @@ test("call() prices dated snapshots via the alias and flags unpriced models", as
     ...base,
     model: "claude-sonnet-4-20250514",
   });
-  assert.equal(unpriced.usage.costUsd, 0);
+  // Unpriced: still flagged, but estimated at the most expensive Anthropic
+  // input/output rates (base and long-prompt tables) instead of $0.
+  const rate = conservativePrice(ANTHROPIC_MODEL_PRICING, ANTHROPIC_LONG_PROMPT_PRICING);
+  assert.ok(rate.input > 0 && rate.output > 0);
+  assert.ok(
+    Math.abs(unpriced.usage.costUsd - (1000 * rate.input + 1000 * rate.output) / 1e6) < 1e-12,
+  );
+  assert.ok(unpriced.usage.costUsd > priced.usage.costUsd);
   assert.equal(unpriced.usage.costUnknown, true);
 });
 

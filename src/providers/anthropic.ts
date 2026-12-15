@@ -14,7 +14,7 @@ import type {
   ProviderUsage,
 } from "./types.js";
 import { parseToolInput } from "./tool-input.js";
-import { lookupModelPrice } from "./pricing.js";
+import { conservativePrice, lookupModelPrice } from "./pricing.js";
 
 /** Per-request options the provider forwards to the SDK client. */
 export interface AnthropicRequestOptions {
@@ -368,7 +368,9 @@ function mergeUsage(
 
 /**
  * Prices by the requested model first, then the response model, normalizing
- * snapshot suffixes. Unpriced models report costUnknown instead of a free call.
+ * snapshot suffixes. Unpriced models report costUnknown with a conservative
+ * estimate at the most expensive Anthropic input/output rates (base and
+ * long-prompt tables) instead of a free call.
  */
 function priceUsage(
   models: readonly (string | null | undefined)[],
@@ -386,13 +388,13 @@ function priceUsage(
     basePricing && longPrompt && input + cacheRead + cacheWrite > longPrompt.thresholdTokens
       ? { input: longPrompt.input, output: longPrompt.output }
       : basePricing;
-  const costUsd = pricing
-    ? (input * pricing.input +
-        cacheRead * pricing.input * CACHE_READ_INPUT_MULTIPLIER +
-        cacheWrite * pricing.input * CACHE_WRITE_INPUT_MULTIPLIER +
-        output * pricing.output) /
-      1_000_000
-    : 0;
+  const rate = pricing ?? conservativePrice(ANTHROPIC_MODEL_PRICING, ANTHROPIC_LONG_PROMPT_PRICING);
+  const costUsd =
+    (input * rate.input +
+      cacheRead * rate.input * CACHE_READ_INPUT_MULTIPLIER +
+      cacheWrite * rate.input * CACHE_WRITE_INPUT_MULTIPLIER +
+      output * rate.output) /
+    1_000_000;
   // input_tokens excludes cached tokens; report the full prompt size.
   return {
     promptTokens: input + cacheRead + cacheWrite,

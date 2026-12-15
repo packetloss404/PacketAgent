@@ -143,6 +143,7 @@ function withWorkerRuns(): ReturnType<typeof createSeedStore> {
   data.workerRuns = [
     { id: "run-done", workspaceId: "alpha", status: "completed" } as WorkerRun,
     { id: "run-live", workspaceId: "alpha", status: "running" } as WorkerRun,
+    { id: "run-done", workspaceId: "beta", status: "completed" } as WorkerRun,
   ];
   return data;
 }
@@ -187,7 +188,8 @@ test("pruneRunHistory removes only old finished history that nothing live depend
     reservation("reserved-old", { status: "reserved", settledAt: undefined }),
     reservation("settled-live-run", { workerRunId: "run-live" }),
     reservation("settled-recent", { settledAt: RECENT, updatedAt: RECENT }),
-    reservation("settled-long-window", { windowMs: 365 * DAY_MS }),
+    // A long window in another workspace must not shield alpha's records.
+    reservation("settled-long-window", { workspaceId: "beta", windowMs: 365 * DAY_MS }),
   ];
 
   const result = pruneRunHistory(data, { retentionDays: 30, now: NOW });
@@ -204,6 +206,83 @@ test("pruneRunHistory removes only old finished history that nothing live depend
   assert.deepEqual(
     data.workerBudgetReservations.map((record) => record.id),
     ["reserved-old", "settled-live-run", "settled-recent", "settled-long-window"],
+  );
+});
+
+test("pruneRunHistory keeps reservations a longer window in the same workspace still counts", () => {
+  const data = withWorkerRuns();
+  // Settled 87 days before NOW: past the 30-day record retention and its own
+  // 1-day window, but inside a 120-day window another run in alpha reserves
+  // under. Rolling enforcement sums every alpha reservation with the reserving
+  // run's window, so pruning it would under-count that run's spend.
+  data.workerBudgetReservations = [
+    reservation("short-window-old", { windowMs: DAY_MS }),
+    reservation("long-window-recent", {
+      windowMs: 120 * DAY_MS,
+      settledAt: RECENT,
+      updatedAt: RECENT,
+    }),
+  ];
+  const kept = pruneRunHistory(structuredClone(data), { retentionDays: 30, now: NOW });
+  assert.equal(kept.workerBudgetReservations, 0);
+
+  // Without the longer window, the short-window record is pruned as before.
+  const shortOnly = structuredClone(data);
+  shortOnly.workerBudgetReservations = shortOnly.workerBudgetReservations.filter(
+    (record) => record.id === "short-window-old",
+  );
+  assert.equal(
+    pruneRunHistory(shortOnly, { retentionDays: 30, now: NOW }).workerBudgetReservations,
+    1,
+  );
+
+  // A live deployment whose pinned version declares a long rolling window also
+  // protects the record, even before any reservation was made under it.
+  const viaDeployment = structuredClone(shortOnly);
+  viaDeployment.workerBudgetReservations = structuredClone(data.workerBudgetReservations).filter(
+    (record) => record.id === "short-window-old",
+  );
+  const longWindowPolicy = {
+    maxElapsedMs: 1_000,
+    maxIterations: 1,
+    maxProviderCostUsd: 1,
+    maxConsecutiveFailures: 1,
+    maxToolCalls: 1,
+    rolling: {
+      windowMs: 120 * DAY_MS,
+      workspace: { maxProviderCostUsd: 10, maxBillableActions: 10 },
+      deployment: { maxProviderCostUsd: 10, maxBillableActions: 10 },
+    },
+  };
+  viaDeployment.workerVersions = [
+    {
+      id: "version-long",
+      workspaceId: "alpha",
+      content: { policy: { budgets: longWindowPolicy } },
+    } as unknown as (typeof viaDeployment.workerVersions)[number],
+  ];
+  viaDeployment.workerDeployments = [
+    {
+      id: "deployment-long",
+      workspaceId: "alpha",
+      workerVersionId: "version-long",
+      status: "active",
+    } as unknown as (typeof viaDeployment.workerDeployments)[number],
+  ];
+  const retiredDeployment = structuredClone(viaDeployment);
+  assert.equal(
+    pruneRunHistory(viaDeployment, { retentionDays: 30, now: NOW }).workerBudgetReservations,
+    0,
+  );
+
+  // A retired deployment no longer admits runs, so its window does not count.
+  retiredDeployment.workerDeployments[0] = {
+    ...retiredDeployment.workerDeployments[0],
+    status: "retired",
+  };
+  assert.equal(
+    pruneRunHistory(retiredDeployment, { retentionDays: 30, now: NOW }).workerBudgetReservations,
+    1,
   );
 });
 
