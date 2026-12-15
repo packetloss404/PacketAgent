@@ -6,6 +6,197 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+First tagged release. It packages everything on `main` since the 0.1.0
+development line (the dated entries below this one) plus a full engineering
+review: seven independent reviewers covered security, the Worker runtime,
+Packet-product trust, storage and performance, providers and sandbox, the web
+workbench, and build and release. Every finding was checked against the code
+before it was fixed; the fixes were reviewed again by separate reviewers. See
+[docs/CASE-STUDY.md](docs/CASE-STUDY.md) for the reasoning and evidence.
+
+### Upgrade notes
+
+- No data migration is required. JSON, SQLite and managed Postgres stores
+  written by 0.1.0 load unchanged, and existing Worker checkpoints restore.
+- **Packet-product credentials now carry a vault-reference allowlist.** A
+  credential may deploy, validate or replay a WorkerPackage only if every
+  `credentialRefs` entry is on its allowlist. Existing credentials have an
+  empty allowlist, so packages that declare `credentialRefs` (including the
+  stock fixtures) are rejected with `403 credential_ref_rejected` until you
+  issue a new credential:
+  `packet-product-credential issue ... --allowed-credential-refs vault:a,vault:b`.
+- A Packet product can no longer see or control another product's
+  deployments, attention requests or events (PacketBench and PacketADE still
+  share theirs). Package `source.product` / `createdBy.product` and signing
+  keys must match the calling product.
+- PacketChat routes must use HTTPS for both the endpoint and the callback
+  base URL.
+- New Worker webhook references must be 24-128 characters of
+  `[A-Za-z0-9_-]` after an optional `prefix:`, and must be unique across
+  active deployments in all workspaces. Existing short references keep working
+  until their version is edited or revalidated.
+- Worker observability retention now runs by default at 03:00. Set
+  `PACKETAGENT_WORKER_RETENTION_CRON=off` to keep the old opt-in behaviour.
+  The hourly retention pass also prunes activities, terminal agent runs and
+  settled Worker budget reservations older than
+  `PACKETAGENT_RECORD_RETENTION_DAYS` (default 30, `0` disables).
+- The legacy `run_command` tool refuses to run on the host outside a Worker
+  unless `PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX=true`.
+- `/api/auth/login` and `/api/auth/register` require `application/json` (415
+  otherwise) and reject cross-site requests (403).
+- `GET /api/activation` now requires a session and returns only the caller's
+  workspace.
+- `db:restore` refuses to replace a database a running server still holds;
+  stop the server or pass `--force`.
+- Containers gain a `HEALTHCHECK`; the compose file adds the docker socket
+  group through `DOCKER_GID` (default 999).
+
+### Security
+
+- `POST /api/app/jobs` rejects the runtime's reserved job namespaces
+  (`alerts.`, `metrics.`, `worker.`, `invitation.`, `jobs.`). A workspace admin
+  could previously enqueue instance-wide alert, metrics and Worker jobs with
+  payload overrides that pruned other tenants' history and fired their
+  alert-triggered Workers.
+- Worker webhook references need at least 24 random-looking characters and
+  must be unique across workspaces, so they cannot be guessed and one tenant
+  can no longer break another tenant's webhook by reusing its reference.
+- Packet-product credentials can bind only operator-allowed vault references,
+  closing a path where a credential holder could deploy a package that sent a
+  workspace secret to an arbitrary URL.
+- Packet-product deployments, events and attention are scoped to the product
+  that created them; package provenance and signing keys are bound to the
+  authenticated product; re-encoded copies of one signature no longer count
+  as extra verified signatures.
+- Authenticated agent runs always use the manual trigger, so a member can no
+  longer skip tool-launch approval by claiming a webhook or schedule trigger.
+- Registration checks invitation admission before account existence, so it
+  no longer reveals which email addresses have accounts.
+- `/api/activation` no longer lists every workspace to anonymous callers.
+- Login and registration reject cross-site and non-JSON requests, and a
+  per-account rate limit (`PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_*`) stops
+  spraying one account from many addresses.
+- The Worker network client has an overall request deadline and blocks the
+  NAT64 well-known prefix (rechecking the embedded IPv4 address) and Teredo.
+- PacketChat delivery requires HTTPS; PacketPhone action tokens are minted
+  at delivery time, so retried deliveries no longer carry expired buttons.
+- Routes that used the synchronous RBAC path in managed-Postgres mode (API
+  keys, share links, jobs, LLM stream cancel, usage, operations, webhook token
+  rotation) now use the async path instead of failing.
+- Dependencies: `npm audit` went from 22 advisories (13 moderate, 6 high, 3
+  critical) to 0, and `npm audit --omit=dev` from 6 to 0. This includes the
+  `@hono/node-server` `serveStatic` path-decoding bypass, which was reachable
+  on the authenticated artifact route when artifact serving is enabled.
+  nodemailer moved from 9.0.3 to 10.6.7 (its only breaking change is a Node 20
+  floor); everything else stayed within its major version.
+- CI runs with a read-only token, fails on production advisories, and
+  Dependabot now watches npm, GitHub Actions and the Docker base image.
+
+### Fixed
+
+- Worker recovery no longer requeues a run forever after its execution job
+  dead-letters: the run ends as `failed` with an explicit cause. A checkpoint
+  that cannot be restored quarantines the run instead of escaping the
+  supervisor.
+- Tool calls get run-unique action ids (`iteration:index:providerId`).
+  Providers such as Ollama reuse ids like `ollama-0` every turn, which used to
+  fail checkpoint validation and could reuse a one-time approval for a later,
+  different call.
+- Evaluation-phase provider errors are charged to the run's cost budget; a
+  matched evaluation that lands exactly on the cost cap completes instead of
+  being discarded; a transient store error no longer ends a healthy run as
+  `failure_limit`; concurrent runs no longer exhaust the rolling budget on
+  reservations alone; elapsed-time and backoff limits above 24.8 days no
+  longer overflow Node timers.
+- Recurring cron jobs (Worker cron projection, retention) keep recurring
+  after a terminal failure.
+- Provider cost accounting: OpenAI snapshot models such as
+  `gpt-4o-mini-2024-07-18` were always charged $0; any unpriced model is now
+  marked `costUnknown` and charged the full reservation, so cost budgets can't
+  be bypassed. Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 (with its long-prompt
+  tier) and Fable/Mythos 5.2 are priced. OpenAI streams request usage, and
+  aborted or failed streams report the usage they already had.
+- Claude request shape: dated model ids are no longer parsed as minor
+  versions, and Haiku 5.5 no longer receives sampling parameters it rejects.
+  OpenAI o-series models get `max_completion_tokens`.
+- Sandbox: a spawn error emitted before the service subscribed no longer
+  hangs `waitForExec`; codegen validation reports failure when the sandbox run
+  produced no exit code; tool handlers that ignore their abort signal are
+  bounded by the executor deadline; host commands escalate to SIGKILL.
+- The JSON store no longer replaces an unreadable file with seed data: a read
+  error is raised and an unparseable file is moved to `.corrupt-<timestamp>`.
+  Writes fsync the file and directory.
+- The managed Postgres cache is set only after commit.
+- Web: rotating an agent webhook shows the new URL once instead of discarding
+  it; a failed background refresh keeps the loaded data; an expired session
+  returns to sign-in; Worker controls work over plain-HTTP LAN origins; a
+  Builder stream that ends early shows an error instead of spinning forever;
+  sandbox output is no longer lost when an execution starts running.
+
+### Performance
+
+Measured on the development machine with the scripts described in the case
+study; numbers are before -> after under the same conditions.
+
+- Authenticated requests no longer run a full-store write transaction: the
+  session is read without a lock and `lastAccessedAt` is written at most once
+  every 5 minutes.
+- SQLite store load is linear: loading 20k rows went from 1,279.9 ms to
+  62.2 ms, and 50k rows from 8,381.7 ms to 157.9 ms.
+- An idle JSON-mode server stopped rewriting its file every second: 60 idle
+  scheduler polls against a 2 MB store went from 60 file writes to 0 (mean
+  claim 22.17 ms -> 0.18 ms).
+- Worker observability rollups are indexed: 600 runs / 12k events went from
+  7,606 ms to 192 ms, and 2,000 runs / 40k events from 144,551 ms to 755 ms.
+  The run detail view builds only the requested run's rollup.
+- SQLite rate limiting updates one row instead of the whole store.
+- The workbench splits routes: the JavaScript needed before first paint went
+  from a 390.7 kB main chunk (94.4 kB gzip) to 39.8 kB (11.8 kB gzip), plus
+  the unchanged 232 kB React vendor chunk.
+
+### Added
+
+- Responsive workbench: below 860 px the sidebar becomes an off-canvas drawer
+  with an accessible menu button; at 375 px wide the Worker runs page was
+  904 px wide and now fits.
+- A shared confirmation dialog for destructive actions (agent archive,
+  secret delete, API key revoke, member removal, invitation and share revoke,
+  webhook rotate/remove, Worker stop and deployment revoke).
+- A first-run empty state on the Worker runs page, and a system-status
+  indicator driven by the real health endpoint (shown to admins only).
+- `--allowed-credential-refs` on `packet-product-credential issue`.
+- Container `HEALTHCHECK` against `/api/health/live`; CI boots the built image.
+- `PACKETAGENT_RECORD_RETENTION_DAYS` and the per-account auth rate-limit
+  variables.
+
+### Changed
+
+- Backups use SQLite `VACUUM INTO` and must pass `PRAGMA integrity_check`;
+  restore checks the backup and refuses while the database is in use.
+- The command palette and agent import dialog are native modal dialogs with
+  combobox/listbox semantics and focus return; arrow keys follow the visible
+  order.
+- Sign-in copy and the page title describe the Worker runtime and list the
+  providers PacketAgent actually supports.
+- The package is marked `private` so it cannot be published to npm by mistake.
+
+### Known issues
+
+- Webhook-reference uniqueness is checked before the activation transaction,
+  so two simultaneous activations with the same new reference could both
+  succeed.
+- A Worker run that never acquired its lease stays `queued` after its only
+  execution job dead-letters.
+- `validateWorkerPersistence` is still quadratic and dominates read-model
+  latency on large stores (about 2.9 s at 600 runs).
+- The Admin Roles tab still scrolls horizontally on phones, and `/builder`
+  does not mount the command palette.
+- Live PacketChat and PacketPhone interoperability remains uncertified.
+
+### Earlier changes included in 0.2.0
+
 ### 2026-10-28 - SQLite write amplification
 
 - SQLite store mutations no longer rewrite every row of every table. A mutation

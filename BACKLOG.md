@@ -807,6 +807,52 @@ complete.
   characterization suite.
 - Keep generated artifacts out of git and document cleanup / reset commands.
 
+## 0.2.0 engineering review
+
+The 0.2.0 review (2026-12-13 to 2026-12-14) ran seven independent reviews and
+fixed every confirmed finding it could fix safely; [CHANGELOG.md](CHANGELOG.md)
+lists them and [docs/CASE-STUDY.md](docs/CASE-STUDY.md) records the evidence.
+The items below are what it deliberately left open. They are ranked candidates
+for the next development cycle, not an automatic loop: each still needs an
+owner decision before work starts. Status is "open" unless stated.
+
+### Security and reliability
+
+| Item                                                                  | Priority | Acceptance criteria                                                                                                                             | References                                                                                                            |
+| --------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Enforce Worker webhookRef uniqueness inside the lifecycle transaction | High     | Two concurrent activations with the same new reference: exactly one succeeds, on JSON, SQLite and managed Postgres.                             | `src/workers/service.ts`, `src/workers/adapters.ts` (`findActiveWorkerWebhookRefOwners`), `src/workers/repository.ts` |
+| End `queued` Worker runs whose only execution job dead-lettered       | High     | Recovery moves such a run to a terminal state with an explicit cause; regression test in `src/workers/runtime/recovery.test.ts`.                | `src/workers/runtime/recovery.ts`                                                                                     |
+| Instance-operator role for global operations data                     | Medium   | `/api/app/operations/*` (alerts, health, job metrics, status) requires an instance-level role instead of any workspace admin.                   | `src/operations-*-routes.ts`, `src/rbac.ts`                                                                           |
+| Store share tokens and legacy agent webhook tokens as hashes          | Medium   | Tokens are compared with `timingSafeEqual` against stored digests, matching Packet-product credentials; migration keeps existing links working. | `src/share-routes.ts`, `src/webhook-routes.ts`                                                                        |
+| Body-size limits on public ingress                                    | Medium   | `/api/public/webhooks/*`, `/api/auth/*` and `/api/packet-products/*` reject oversized bodies with 413.                                          | `src/server.ts`                                                                                                       |
+| Edit an existing Packet-product credential's `allowedCredentialRefs`  | Medium   | A CLI subcommand updates the allowlist with an audit record; no reissue needed.                                                                 | `src/db/cli.ts`, `src/workers/package/trust.ts`                                                                       |
+| Record the requesting actor on rollback bindings                      | Low      | Rollback binding stores the caller separately from the original receipt actor without breaking persistence validation.                          | `src/workers/package/deployment.ts`, `src/workers/repository.ts`                                                      |
+| Persist `costUnknown` in the provider-call ledger                     | Low      | Ledger rows record unpriced calls; parity coverage for all three stores.                                                                        | `src/providers/ledger.ts`                                                                                             |
+| SIGKILL escalation in `shell-agent`                                   | Low      | Matches `src/tools/sandbox.ts` behaviour; test with a process that ignores SIGTERM.                                                             | `src/tools/shell-agent.ts`                                                                                            |
+
+### Performance
+
+| Item                                                                         | Priority | Acceptance criteria                                                                                 | References                                                               |
+| ---------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Index `validateWorkerPersistence`                                            | High     | Read-model calls at 600 runs drop well below the measured ~2.9 s; output unchanged.                 | `src/workers/repository.ts`                                              |
+| Single-row session touch and in-place rate-limit cache update in SQLite mode | Medium   | The throttled `lastAccessedAt` write and rate-limit writes no longer load or clear the whole store. | `src/services/auth.ts`, `src/packetagent-store.ts`                       |
+| Relational storage for managed Postgres                                      | Medium   | Mutations stop rewriting one jsonb document; parity suite passes.                                   | `src/store/backends/managed-postgres.ts`, `dev/persistence-authority.md` |
+
+### UI/UX
+
+| Item                                        | Priority | Acceptance criteria                                         | References                                                        |
+| ------------------------------------------- | -------- | ----------------------------------------------------------- | ----------------------------------------------------------------- |
+| Responsive Admin Roles tab and sign-in grid | Low      | No horizontal scrolling at 375 px.                          | `web/src/workbench/views/roles.tsx`, `web/src/pages/AuthPage.tsx` |
+| Deep link into Builder agent mode           | Low      | The Worker runs empty state opens `/builder` in agent mode. | `web/src/workbench/views/builder/use-builder-controller.ts`       |
+| Command palette on `/builder`               | Low      | Ctrl/Cmd-K works in the full-bleed Builder layout.          | `web/src/workbench/BuilderLayout.tsx`                             |
+
+### Infrastructure and release
+
+| Item                                                   | Priority | Acceptance criteria                                                       | References                               |
+| ------------------------------------------------------ | -------- | ------------------------------------------------------------------------- | ---------------------------------------- |
+| Pin GitHub Actions and the Docker base image by digest | Low      | Dependabot keeps the pins current.                                        | `.github/workflows/ci.yml`, `Dockerfile` |
+| Published container image                              | Low      | A tag-triggered workflow publishes a GHCR image with SBOM and provenance. | `.github/workflows/`                     |
+
 ## Decision-gated work
 
 These are the only remaining product-expansion candidates recorded in this

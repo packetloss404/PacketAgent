@@ -1,5 +1,11 @@
 # R1 dependency advisory audit
 
+> **Superseded on 2026-12-14.** The 0.2.0 release upgraded every advisory
+> package within its major version (nodemailer moved from 9 to 10) and both
+> `npm audit` and `npm audit --omit=dev` reported 0 findings, which closes the
+> accepted React Router exception below. This file is kept as the R1 record;
+> see the 0.2.0 entry in [`CHANGELOG.md`](../CHANGELOG.md).
+
 Last updated: 2026-07-29.
 Rechecked: 2026-08-01.
 

@@ -214,14 +214,16 @@ The reference SQL schema for the normalized topology lives in `src/db/schema/act
 
 ## API Surfaces
 
-### Public summary
+### Member summary
 
 ```
-GET /api/activation              -> { summaries: PublicActivationEntry[] }
-GET /api/activation/:workspaceId -> PublicActivationEntry | 404
+GET /api/activation              -> { summaries: PublicActivationEntry[] }  (caller's current workspace only)
+GET /api/activation/:workspaceId -> PublicActivationEntry | 404             (404 unless the caller is a member)
 ```
 
-Each `PublicActivationEntry` (returned by `listPublicActivationSummaries` and `getPublicActivationSummary` in `src/packetagent-services.ts`) is shaped as:
+Since 0.2.0 both routes require a session. They used to be public and listed
+every workspace, which let anonymous callers enumerate tenant ids. Each entry
+(built by `getMemberActivationSummary` in `src/services/context.ts`) is shaped as:
 
 ```ts
 {
@@ -231,7 +233,7 @@ Each `PublicActivationEntry` (returned by `listPublicActivationSummaries` and `g
 }
 ```
 
-The public route is wired in `src/server.ts` and reads through `syncWorkspaceActivation(workspaceId, false, { type: "system", id: "public-read" })`. It does not emit activation activities.
+The routes are wired in `src/server.ts` and read through `syncWorkspaceActivation(workspaceId, false, { type: "system", id: "public-read" })`. It does not emit activation activities.
 
 ### Private detail
 

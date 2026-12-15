@@ -47,6 +47,8 @@ Runtime branding and legacy migration constants live in `src/brand.ts`. Web bran
 - `dev/packetade-packetagent-handoff.md` - frozen PacketADE v1 compatibility contract.
 - `dev/taskloom-to-packetagent.md` - rename and compatibility notes.
 - `CHANGELOG.md` - shipped history only.
+- `docs/CASE-STUDY.md` - architecture, design decisions and the 0.2.0 review
+  evidence; update it when a release changes a documented decision or number.
 
 Do not use historical planning documents as active task ledgers.
 
@@ -83,5 +85,11 @@ npm run build:web
 npm run test:api
 npm run test:web
 ```
+
+The API suite takes about ten minutes and its tests read and write
+`data/packetagent.json` relative to the working directory, so two suites in one
+checkout collide. Run parallel work in separate Git worktrees (a junction or
+symlink to the main `node_modules` is enough) and run only targeted test files
+there; run the full suite once on the integrated branch.
 
 Keep tests deterministic. Add backend parity coverage when changing persisted records. Never place raw secret values in Worker packages, logs, events, or evidence.

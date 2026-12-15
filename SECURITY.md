@@ -14,9 +14,8 @@ Include the affected version or commit, a concise impact summary, reproduction s
 
 ## Supported Versions
 
-PacketAgent is pre-1.0 and has no tagged PacketAgent release yet. Security
-fixes target the active development branch until a release policy is
-established.
+PacketAgent is pre-1.0. Security fixes target the latest release (currently
+0.2.0) and `main`; older releases do not receive backports.
 
 ## Production Baseline
 
@@ -26,7 +25,8 @@ Self-hosted production deployments should set:
 - `MASTER_KEY` to a long deployment-specific secret
 - `PACKETAGENT_RATE_LIMIT_KEY_SALT` to a deployment-specific secret
 - `PACKETAGENT_SANDBOX_DRIVER=docker`
-- `PACKETAGENT_ARTIFACT_SERVING_ENABLED=false` unless generated artifacts are intentionally public
+- `PACKETAGENT_APP_ORIGIN` and `PACKETAGENT_PREVIEW_ORIGIN` to two different HTTPS hostnames (startup refuses otherwise)
+- `PACKETAGENT_ARTIFACT_SERVING_ENABLED=false` unless operators need run artifacts in the workbench; when enabled, reads still require a signed-in viewer of the workspace that owns the run
 
 The native sandbox driver runs commands on the host and is blocked in production unless `PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX=true` is set for a trusted development environment.
 
