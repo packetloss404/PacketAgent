@@ -134,9 +134,12 @@ The review treated the existing code as unverified, even where tests passed.
   namespaces (`cda3e57`).
 - **Guessable, globally colliding webhook references (High).** Worker webhook
   triggers were matched across all workspaces by an author-chosen string with
-  no entropy requirement; a second tenant reusing a reference made both
-  webhooks fail permanently. New references need at least 24 random-looking
-  characters and must be unique across active deployments (`4d876aa`).
+  no length or uniqueness requirement; a second tenant reusing a reference
+  made both webhooks fail permanently. New references must be at least 24
+  characters and unique across active deployments, and the `legacy-agent:`
+  prefix is reserved for projected legacy Agents (`4d876aa`, `0a7134e`). The
+  rule is a length floor, so authors should still generate references
+  randomly.
 - **Secret exfiltration through Packet-product packages (High).** A credential
   allowed to deploy could ship a package that declared any workspace vault
   reference and an HTTP capability on its own URL, and approve that
@@ -171,9 +174,11 @@ The review treated the existing code as unverified, even where tests passed.
   old checkpoints still restore.
 - **Cost budgets that were not.** OpenAI returns dated snapshot names, which
   missed the alias-keyed price table, so every OpenAI call cost $0; any
-  unpriced model did the same. Unpriced usage is now flagged and charged a
-  conservative estimate (its tokens at the provider's highest listed rate),
-  and current Claude and OpenAI snapshot models are priced
+  unpriced model did the same. Unpriced usage is now flagged and charged the
+  call's full reservation; an intermediate fix charged an estimate from the
+  provider's own price table, and the final review rejected it because open
+  catalogues route to models far dearer than any listed rate. Current Claude
+  and OpenAI snapshot models are priced
   (`d671e1b`, `0cf4e76`). Evaluation-phase provider errors are now charged
   too.
 
@@ -188,20 +193,21 @@ synthetic data, before and after, under the same conditions:
 
 | Change                                               | Before                            | After                      | Commit    |
 | ---------------------------------------------------- | --------------------------------- | -------------------------- | --------- |
-| SQLite load, 20k rows                                | 1,279.9 ms                        | 62.2 ms                    | `07a6f35` |
 | SQLite load, 50k rows                                | 8,381.7 ms                        | 157.9 ms                   | `07a6f35` |
 | Idle JSON mode, 60 scheduler polls on a 2 MB store   | 60 file writes, 22.17 ms per poll | 0 writes, 0.18 ms per poll | `a26552b` |
 | Observability rollups, 2,000 runs / 40k events       | 144,551 ms                        | 755 ms                     | `a90daba` |
-| Workbench JavaScript before first paint (main chunk) | 390.7 kB (94.4 kB gzip)           | 40.9 kB (12.3 kB gzip)     | `c52df84` |
+| Workbench JavaScript before first paint (main chunk) | 390.7 kB (94.4 kB gzip)           | 41.3 kB (12.4 kB gzip)     | `c52df84` |
 
 - Every authenticated request used to run a full-store write transaction just
   to update a session's last-access time, serializing all requests. Sessions
   are now read without a lock and the timestamp is written at most every five
   minutes (`069f8e8`). A test using SQLite's `data_version` proves fresh
   sessions cause no write.
-- An unreadable JSON store used to be replaced with seed data. It now raises
-  on read errors and moves an unparseable file aside before seeding
-  (`a26552b`).
+- An unreadable JSON store used to be replaced with seed data, including the
+  demo owner accounts. It now raises on read errors, and moves an unparseable
+  file to `.corrupt-<timestamp>` and stops startup instead of seeding;
+  `PACKETAGENT_RESEED_ON_CORRUPT=true` opts back in outside production
+  (`a26552b`, `9c60f2f`).
 - Backups used to copy the live SQLite file; they now use `VACUUM INTO` and
   must pass `PRAGMA integrity_check` (`f5f1588`).
 - Retention is on by default for Worker evidence and now covers activities,
@@ -234,9 +240,9 @@ combobox semantics.
 - **Image gate.** CI now builds the container and boots it as a non-root,
   read-only runtime until it reports ready.
 
-Results on the integrated 0.2.0 branch: 1,869 API tests (1,866 passed, 3
+Results on the 0.2.0 release candidate: 1,888 API tests (1,885 passed, 3
 skipped live probes, 0 failed), 113 of 113 web tests, typecheck, lint and
-Prettier clean, `npm audit` 0. The suite grew by 101 API and 41 web tests.
+Prettier clean, `npm audit` 0. The suite grew by 120 API and 41 web tests.
 
 ## Deployment
 
@@ -256,6 +262,12 @@ These are recorded with acceptance criteria in [`BACKLOG.md`](../BACKLOG.md):
   latency on large stores.
 - Managed Postgres stores the control plane as one JSON document, so its writes
   still scale with the dataset.
+- A run that never acquired its lease stays queued after its only job
+  dead-letters.
+- The per-account sign-in limit counts attempts before the password check, so
+  an attacker who knows an email address can block its new sign-ins for one
+  window.
+- Some store-mode checks still compare `PACKETAGENT_STORE` case-sensitively.
 - Live PacketChat and PacketPhone interoperability is not certified.
 - Worker browser and SQL tools fail closed until hardened drivers exist.
 

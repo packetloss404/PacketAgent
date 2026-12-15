@@ -6,7 +6,7 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-14
+## [0.2.0] - 2026-12-15
 
 First tagged release. It packages everything on `main` since the 0.1.0
 development line (the dated entries below this one) plus a full engineering
@@ -36,14 +36,26 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
 - New Worker webhook references must be 24-128 characters of
   `[A-Za-z0-9_-]` after an optional `prefix:`, and must be unique across
   active deployments in all workspaces. Existing short references keep working
-  until their version is edited or revalidated.
-- Worker observability retention now runs by default at 03:00. Set
+  until their version is edited or revalidated. The `legacy-agent:` prefix is
+  reserved for projected legacy Agents (`legacy-agent:<id>:<32 hex>`); a
+  hand-written `legacy-agent:...:disabled` reference on an enabled trigger is
+  rejected and no longer resolves as a public webhook.
+- New or edited Worker versions whose `maxElapsedMs` or `retry.maxBackoffMs`
+  exceeds 2,147,483,647 ms (about 24.8 days) are rejected.
+- Worker observability retention now runs by default at 03:00 UTC. Set
   `PACKETAGENT_WORKER_RETENTION_CRON=off` to keep the old opt-in behaviour.
   The hourly retention pass also prunes activities, terminal agent runs and
   settled Worker budget reservations older than
   `PACKETAGENT_RECORD_RETENTION_DAYS` (default 30, `0` disables).
 - The legacy `run_command` tool refuses to run on the host outside a Worker
   unless `PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX=true`.
+- A Worker whose model has no price in PacketAgent's tables stops after its
+  first model call (`budget_exhausted`, with a `worker.provider.cost_unpriced`
+  event). Use a priced model; every catalog default and the current Claude 5.x
+  models are priced.
+- `POST /api/app/jobs` now rejects `agent.run` jobs whose
+  `payload.triggerKind` is anything but `manual` (400), and stores accepted
+  ones as manual, so they always go through tool-launch approval.
 - `/api/auth/login` and `/api/auth/register` require `application/json` (415
   otherwise) and reject cross-site requests (403).
 - `GET /api/activation` now requires a session and returns only the caller's
@@ -66,9 +78,14 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
   could previously enqueue instance-wide alert, metrics and Worker jobs with
   payload overrides that pruned other tenants' history and fired their
   alert-triggered Workers.
-- Worker webhook references need at least 24 random-looking characters and
-  must be unique across workspaces, so they cannot be guessed and one tenant
-  can no longer break another tenant's webhook by reusing its reference.
+- Worker webhook references must be at least 24 characters and unique across
+  workspaces, so one tenant can no longer break another tenant's webhook by
+  reusing its reference, and short guessable names are refused. The rule is a
+  length floor; generate references randomly.
+- The `legacy-agent:` webhook-reference prefix is reserved for projected
+  legacy Agents. Previously an enabled trigger with a hand-written
+  `legacy-agent:<id>:disabled` reference resolved as a public webhook without
+  the legacy token check.
 - Packet-product credentials can bind only operator-allowed vault references,
   closing a path where a credential holder could deploy a package that sent a
   workspace secret to an arbitrary URL.
@@ -120,7 +137,9 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
   after a terminal failure.
 - A mutating tool call that outlives its deadline leaves its effect receipt
   `prepared` (outcome uncertain), so recovery quarantines or reconciles the
-  run instead of recording a completed timeout and repeating the effect.
+  run instead of recording a completed timeout and repeating the effect. A
+  handler that rejects after its abort is still recorded as completed (see
+  Known issues).
 - API-created `agent.run` jobs always use the manual trigger, so they cannot
   skip tool-launch approval.
 - In SQLite mode a process now sees role and membership changes another
@@ -129,9 +148,10 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
   mode.
 - Provider cost accounting: OpenAI snapshot models such as
   `gpt-4o-mini-2024-07-18` were always charged $0; any unpriced model is now
-  marked `costUnknown` and charged a conservative estimate (its tokens at the
-  provider's highest listed rates, capped at the reservation), so cost budgets can't
-  be bypassed. Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 (with its long-prompt
+  marked `costUnknown` and, in a Worker run, charged its full reservation, so
+  cost budgets can't be bypassed. A provider's own estimate is shown in usage
+  reports but not trusted for budgets, because open catalogues route to models
+  far dearer than any rate in a static table. Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 (with its long-prompt
   tier) and Fable/Mythos 5.2 are priced. OpenAI streams request usage, and
   aborted or failed streams report the usage they already had.
 - Claude request shape: dated model ids are no longer parsed as minor
@@ -156,14 +176,16 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
 
 ### Performance
 
-Measured on the development machine with the scripts described in the case
-study; numbers are before -> after under the same conditions.
+Measured on the development machine with synthetic data, before -> after
+under the same conditions. The figures are recorded in the commit messages of
+`07a6f35`, `a26552b`, `a90daba` and `c52df84`; the bundle baseline comes from
+the pre-change `npm run build:web` output.
 
 - Authenticated requests no longer run a full-store write transaction: the
   session is read without a lock and `lastAccessedAt` is written at most once
   every 5 minutes.
-- SQLite store load is linear: loading 20k rows went from 1,279.9 ms to
-  62.2 ms, and 50k rows from 8,381.7 ms to 157.9 ms.
+- SQLite store load is linear: loading 50k rows went from 8,381.7 ms to
+  157.9 ms.
 - An idle JSON-mode server stopped rewriting its file every second: 60 idle
   scheduler polls against a 2 MB store went from 60 file writes to 0 (mean
   claim 22.17 ms -> 0.18 ms).
@@ -171,9 +193,10 @@ study; numbers are before -> after under the same conditions.
   7,606 ms to 192 ms, and 2,000 runs / 40k events from 144,551 ms to 755 ms.
   The run detail view builds only the requested run's rollup.
 - SQLite rate limiting updates one row instead of the whole store.
-- The workbench splits routes: the JavaScript needed before first paint went
-  from a 390.7 kB main chunk (94.4 kB gzip) to 39.8 kB (11.8 kB gzip), plus
-  the unchanged 232 kB React vendor chunk.
+- The workbench splits routes: the main entry chunk went from 390.7 kB
+  (94.4 kB gzip) to 41.3 kB (12.4 kB gzip). With the unchanged 232 kB React
+  vendor chunk, the JavaScript loaded before first paint fell from about
+  623 kB to about 274 kB.
 
 ### Added
 
@@ -213,6 +236,13 @@ study; numbers are before -> after under the same conditions.
 - The per-account sign-in limit counts attempts before the password check, so
   someone who knows an email address can lock that account out of new
   sign-ins for 15 minutes (existing sessions keep working).
+- A mutating tool handler that rejects after its deadline abort is still
+  recorded as a completed timeout rather than an uncertain outcome.
+- In SQLite mode the read cache is revalidated from database file metadata,
+  so after any write (including this process's own) the next read reloads the
+  whole store. That keeps role checks correct across processes but costs a
+  full load per write under active Worker load; a commit-counter based check is
+  in the backlog.
 - About 40 store-mode checks outside the session and rate-limit paths still
   compare `PACKETAGENT_STORE` case-sensitively; use lowercase values.
 - The Admin Roles tab still scrolls horizontally on phones, and `/builder`

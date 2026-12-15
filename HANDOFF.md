@@ -23,7 +23,7 @@ independently stoppable or revocable. Use `PacketAgent`, `packetagent`, and
   boundary. Current `PacketBench`/`packetbench` packages and frozen
   `PacketADE`/`packetade` packages both validate, while legacy credentials and
   replay namespaces remain stable.
-- 0.2.0 (2026-12-14) is the first tagged release. It follows a seven-area
+- 0.2.0 (2026-12-15) is the first tagged release. It follows a seven-area
   engineering review whose confirmed findings were fixed and independently
   re-reviewed; [`CHANGELOG.md`](CHANGELOG.md) lists the changes and upgrade
   notes, [`docs/CASE-STUDY.md`](docs/CASE-STUDY.md) the reasoning and
@@ -69,15 +69,14 @@ The highest-value known constraints, not automatic tasks, are:
 - hosted PacketAgent Cloud and the other items named in the decision-gated
   list are outside the completed self-host MVP loops.
 
-## Last verified 0.2.0 gates (2026-12-14)
+## Last verified 0.2.0 gates (2026-12-15)
 
-Run on the integrated release branch before documentation edits: `npm run
+Run on the release candidate after all review fixes were merged: `npm run
 typecheck`, `npm run lint` and `npm run format:check` passed; `npm run
-test:api` ran 1,869 tests (1,866 passed, 3 intentionally skipped
+test:api` ran 1,888 tests (1,885 passed, 3 intentionally skipped
 live-interoperability probes, 0 failed); `npm run test:web` passed 113 of
 113; `npm run build:web` succeeded; `npm audit` and `npm audit --omit=dev`
-reported 0. The release checklist in [`CHANGELOG.md`](CHANGELOG.md) and the
-GitHub release record the final gates on the merged commit.
+reported 0. The GitHub release records the final gates on the tagged commit.
 
 ## Earlier R7/R8 gate record (2026-10-28)
 
@@ -140,7 +139,7 @@ as such; the rest are documented rather than silently shipped.
   is available in the workbench shell only.
 - Open: the Admin Roles, SSO, and Rate-limits tabs are read-only
   reference/status views, not editable controls.
-- Production note: the PacketAgent container on `10.80.12.12` was found
+- Production note: a private self-hosted PacketAgent container was found
   unresponsive (`/api/health` never returned, ~40% CPU sustained, ~190 TB read /
   ~124 TB written since boot, healthcheck failing) after ~7 weeks with 127,500
   unbounded terminal jobs. On 2026-10-27 it was redeployed to the fixed build

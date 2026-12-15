@@ -28,6 +28,6 @@ Self-hosted production deployments should set:
 - `PACKETAGENT_APP_ORIGIN` and `PACKETAGENT_PREVIEW_ORIGIN` to two different HTTPS hostnames (startup refuses otherwise)
 - `PACKETAGENT_ARTIFACT_SERVING_ENABLED=false` unless operators need run artifacts in the workbench; when enabled, reads still require a signed-in viewer of the workspace that owns the run
 
-The native sandbox driver runs commands on the host and is blocked in production unless `PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX=true` is set for a trusted development environment.
+The native sandbox driver runs commands on the host and is blocked in every environment unless `PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX=true` is set on a trusted development host.
 
 Do not publish `.env`, database files, `data/artifacts/`, logs, or workspace exports. These may contain bearer material, encrypted secret blobs, user content, or operational metadata.
