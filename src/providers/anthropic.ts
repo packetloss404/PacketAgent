@@ -49,19 +49,40 @@ export interface AnthropicClientFactory {
  * USD per 1M tokens for uncached input and output. Cache reads are billed at
  * 10% of the input rate and cache writes at 125% (see priceUsage).
  */
+/**
+ * USD per million tokens, Anthropic first-party API rates. The 5.x entries come
+ * from Anthropic's current model table (cached 2026-11-03). Claude Haiku 5.5 is
+ * priced per prompt size: see ANTHROPIC_LONG_PROMPT_PRICING.
+ */
 export const ANTHROPIC_MODEL_PRICING: Record<string, { input: number; output: number }> = {
+  "claude-fable-5-2": { input: 8, output: 40 },
+  "claude-mythos-5-2": { input: 8, output: 40 },
   "claude-fable-5-1": { input: 10, output: 50 },
   "claude-mythos-5-1": { input: 10, output: 50 },
   "claude-fable-5": { input: 10, output: 50 },
+  "claude-opus-5-5": { input: 4, output: 20 },
   "claude-opus-5": { input: 5, output: 25 },
   "claude-opus-4-8": { input: 5, output: 25 },
   "claude-opus-4-7": { input: 5, output: 25 },
   "claude-opus-4-7[1m]": { input: 5, output: 25 },
   "claude-opus-4-6": { input: 5, output: 25 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
   "claude-sonnet-5": { input: 2, output: 10 },
   "claude-sonnet-4-6": { input: 3, output: 15 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
   "claude-haiku-4-5": { input: 1, output: 5 },
   "claude-haiku-4-5-20251001": { input: 1, output: 5 },
+};
+
+/**
+ * Models whose rate rises once the prompt (input plus cached tokens) exceeds a
+ * threshold. The higher rate applies to the whole request.
+ */
+export const ANTHROPIC_LONG_PROMPT_PRICING: Record<
+  string,
+  { thresholdTokens: number; input: number; output: number }
+> = {
+  "claude-haiku-5-5": { thresholdTokens: 100_000, input: 0.5, output: 2.5 },
 };
 
 const CACHE_READ_INPUT_MULTIPLIER = 0.1;
@@ -116,6 +137,9 @@ export function supportsSamplingParameters(model: string): boolean {
     case "opus":
       return !atLeast(id, 4, 7);
     case "sonnet":
+      return !atLeast(id, 5, 0);
+    case "haiku":
+      // Claude Haiku 5.5 rejects non-default temperature/top_p/top_k with a 400.
       return !atLeast(id, 5, 0);
     default:
       return true;
@@ -350,11 +374,18 @@ function priceUsage(
   models: readonly (string | null | undefined)[],
   usage: Partial<UsageCounts>,
 ): ProviderUsage {
-  const pricing = lookupModelPrice(ANTHROPIC_MODEL_PRICING, models);
+  const basePricing = lookupModelPrice(ANTHROPIC_MODEL_PRICING, models);
   const input = usage.input_tokens ?? 0;
   const output = usage.output_tokens ?? 0;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheWrite = usage.cache_creation_input_tokens ?? 0;
+  const longPrompt = lookupModelPrice(ANTHROPIC_LONG_PROMPT_PRICING, models) as
+    | (typeof ANTHROPIC_LONG_PROMPT_PRICING)[string]
+    | undefined;
+  const pricing =
+    basePricing && longPrompt && input + cacheRead + cacheWrite > longPrompt.thresholdTokens
+      ? { input: longPrompt.input, output: longPrompt.output }
+      : basePricing;
   const costUsd = pricing
     ? (input * pricing.input +
         cacheRead * pricing.input * CACHE_READ_INPUT_MULTIPLIER +

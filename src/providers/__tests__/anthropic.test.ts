@@ -358,6 +358,9 @@ test("supportsSamplingParameters() drops temperature only for models that reject
   assert.equal(supportsSamplingParameters("claude-sonnet-5"), false);
   assert.equal(supportsSamplingParameters("claude-fable-5-1"), false);
   assert.equal(supportsSamplingParameters("claude-mythos-5-1"), false);
+  assert.equal(supportsSamplingParameters("claude-haiku-5-5"), false);
+  assert.equal(supportsSamplingParameters("claude-sonnet-5-5"), false);
+  assert.equal(supportsSamplingParameters("claude-opus-5-5"), false);
   assert.equal(supportsSamplingParameters("some-custom-model"), true);
 });
 
@@ -730,6 +733,39 @@ test("call() prices dated snapshots via the alias and flags unpriced models", as
   });
   assert.equal(unpriced.usage.costUsd, 0);
   assert.equal(unpriced.usage.costUnknown, true);
+});
+
+test("call() prices the current Claude 5.x models, with Haiku 5.5's long-prompt tier", async () => {
+  const priceFor = async (model: string, inputTokens: number) => {
+    const provider = new AnthropicProvider({
+      apiKeyResolver: async () => "k",
+      clientFactory: () =>
+        fakeClient({
+          create: (async () => ({
+            id: "m",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            usage: { input_tokens: inputTokens, output_tokens: 1_000_000 },
+            model,
+          })) as unknown as AnthropicCreate,
+        }),
+    });
+    const result = await provider.call({
+      workspaceId: "ws-1",
+      routeKey: "r",
+      model,
+      messages: [{ role: "user" as const, content: "x" }],
+    });
+    assert.equal(result.usage.costUnknown, undefined, model);
+    return result.usage.costUsd;
+  };
+  // 1M output tokens, plus the given uncached input, at USD per 1M tokens.
+  assert.ok(Math.abs((await priceFor("claude-opus-5-5", 1_000_000)) - (4 + 20)) < 1e-9);
+  assert.ok(Math.abs((await priceFor("claude-sonnet-5-5", 1_000_000)) - (2 + 10)) < 1e-9);
+  assert.ok(Math.abs((await priceFor("claude-fable-5-2", 1_000_000)) - (8 + 40)) < 1e-9);
+  assert.ok(Math.abs((await priceFor("claude-haiku-5-5", 100_000)) - (0.01 + 0.5)) < 1e-9);
+  // Above 100K prompt tokens the whole Haiku 5.5 request moves to $0.50 / $2.50.
+  assert.ok(Math.abs((await priceFor("claude-haiku-5-5", 100_001)) - (0.0500005 + 2.5)) < 1e-9);
 });
 
 test("stream() yields the usage it already has when the stream fails or is aborted", async () => {
