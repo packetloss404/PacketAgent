@@ -1,7 +1,11 @@
+import { statSync } from "node:fs";
 import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { normalizeEmail } from "../../auth-utils";
 import {
   decrementMutateSqliteDepth,
+  getCacheBackendKey,
+  getCacheFreshness,
+  getCachedStore,
   getMutateSqliteDepth,
   incrementMutateSqliteDepth,
   setCachedStore,
@@ -139,6 +143,47 @@ export function sqliteStoreBackend(dbPath: string): StoreBackend {
       }
     },
   };
+}
+
+/**
+ * Cheap change detector for a SQLite store shared by several processes (the
+ * documented multi-node scheduler deployment points every node at one database
+ * file). The database runs in WAL mode, so every committed write changes the
+ * size or modification time of the -wal file, and a checkpoint changes the main
+ * file. Read-only connections change neither. The fingerprint is taken BEFORE a
+ * load, so a write that lands during the load only makes the next check reload
+ * again; it can never be missed.
+ */
+export function sqliteStoreFingerprint(dbPath: string): string {
+  return [dbPath, `${dbPath}-wal`].map(fileFingerprint).join("|");
+}
+
+function fileFingerprint(path: string): string {
+  try {
+    const stats = statSync(path, { bigint: true });
+    return `${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.ino}`;
+  } catch {
+    return "absent";
+  }
+}
+
+/**
+ * Cache-aware load that revalidates the process cache against the database
+ * files, so RBAC and other reads observe writes committed by other processes
+ * without turning every read into a write transaction. This process's own
+ * mutations cache their result without a fingerprint, so the next read after a
+ * local write reloads once (correctness first).
+ */
+export function loadSqliteStoreFresh(dbPath: string): PacketAgentData {
+  const backendKey = `sqlite:${dbPath}`;
+  const fingerprint = sqliteStoreFingerprint(dbPath);
+  const cached = getCachedStore();
+  if (cached && getCacheBackendKey() === backendKey && getCacheFreshness() === fingerprint) {
+    return cached;
+  }
+  const loaded = sqliteStoreBackend(dbPath).load();
+  setCachedStore(loaded, backendKey, fingerprint);
+  return loaded;
 }
 
 export function sqliteAsyncStoreBackend(dbPath: string): AsyncStoreBackend {

@@ -88,6 +88,32 @@ test("webhook, queue, cron, and alert adapters preserve upstream delivery identi
   );
 });
 
+test("webhook delivery never resolves a non-projected legacy-agent reference", async () => {
+  for (const webhookRef of [
+    "legacy-agent:agent-1:disabled",
+    "legacy-agent:AbCdEfGhIjKlMnOpQrStUvWxYz",
+  ]) {
+    // Persisted (or otherwise unadmitted) content using the reserved prefix
+    // must not turn a guessable placeholder into a working public webhook.
+    const data = activeAdapterData();
+    const trigger = data.workerVersions[0]?.content.triggers.find(
+      (entry) => entry.kind === "webhook",
+    );
+    assert.ok(trigger && trigger.kind === "webhook");
+    (trigger as { webhookRef: string }).webhookRef = webhookRef;
+    const calls: AdmitWorkerActivationInput[] = [];
+
+    await assert.rejects(
+      activateWorkerWebhookDelivery(
+        { webhookRef, deliveryId: "webhook-delivery-legacy", payload: {} },
+        { service: capturingService(calls), loadStore: async () => data },
+      ),
+      (error: unknown) => (error as { code?: string }).code === "not_found",
+    );
+    assert.equal(calls.length, 0, webhookRef);
+  }
+});
+
 test("cron projection creates one timezone-aware durable occurrence and cancels it when paused", async () => {
   let data = activeAdapterData();
   let nextId = 0;

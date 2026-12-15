@@ -344,6 +344,55 @@ test("sqlite store persists mutations across cache reloads", () => {
   }
 });
 
+test("sqlite read cache is reused until another connection commits", () => {
+  const previousStore = process.env.PACKETAGENT_STORE;
+  const previousDbPath = process.env.PACKETAGENT_DB_PATH;
+  const tempDir = mkdtempSync(join(tmpdir(), "packetagent-store-freshness-"));
+  const dbPath = join(tempDir, "packetagent.sqlite");
+
+  try {
+    process.env.PACKETAGENT_STORE = "sqlite";
+    process.env.PACKETAGENT_DB_PATH = dbPath;
+    resetStoreForTests();
+
+    const first = loadStore();
+    // Read-only work (including indexed reads on fresh connections) must not
+    // invalidate the cache, or every request would reload the whole store.
+    findUserByEmailIndexed("alpha@packetagent.local");
+    assert.equal(loadStore(), first);
+    assert.equal(loadStore(), first);
+
+    const userId = first.users[0]?.id;
+    assert.ok(userId);
+    const other = new DatabaseSync(dbPath);
+    try {
+      other.exec("pragma busy_timeout = 5000");
+      other
+        .prepare(
+          "update app_records set payload = json_set(payload, '$.displayName', 'Renamed elsewhere') where collection = 'users' and id = ?",
+        )
+        .run(userId);
+    } finally {
+      other.close();
+    }
+
+    const reloaded = loadStore();
+    assert.notEqual(reloaded, first);
+    assert.equal(
+      reloaded.users.find((entry) => entry.id === userId)?.displayName,
+      "Renamed elsewhere",
+    );
+    assert.equal(loadStore(), reloaded);
+  } finally {
+    clearStoreCacheForTests();
+    if (previousStore === undefined) delete process.env.PACKETAGENT_STORE;
+    else process.env.PACKETAGENT_STORE = previousStore;
+    if (previousDbPath === undefined) delete process.env.PACKETAGENT_DB_PATH;
+    else process.env.PACKETAGENT_DB_PATH = previousDbPath;
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("sqlite recordActivity writes activities to the dedicated table only", () => {
   const previousStore = process.env.PACKETAGENT_STORE;
   const previousDbPath = process.env.PACKETAGENT_DB_PATH;

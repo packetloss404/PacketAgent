@@ -381,6 +381,31 @@ test("assertion helpers expose path-addressable validation issues", () => {
   );
 });
 
+test("admission rejects an enabled trigger using the legacy disabled placeholder", () => {
+  const base = makeWorkerVersionContent();
+  const placeholder = (enabled: boolean) =>
+    makeWorkerVersionContent({
+      triggers: [
+        ...base.triggers,
+        {
+          id: "legacy-trigger",
+          kind: "webhook",
+          enabled,
+          adapter: "http",
+          eventType: "packetagent.legacy.agent.requested",
+          webhookRef: "legacy-agent:agent-1:disabled",
+        },
+      ],
+    });
+
+  assert.deepEqual(
+    validateWorkerVersionContentAdmission(placeholder(true)).map((entry) => entry.path),
+    [`$.triggers[${base.triggers.length}].webhookRef`],
+  );
+  // A disabled projection of a token-less legacy Agent still materializes.
+  assert.deepEqual(validateWorkerVersionContentAdmission(placeholder(false)), []);
+});
+
 test("admission rules apply to new content without breaking persisted records", () => {
   const base = makeWorkerVersionContent();
   const legacy = makeWorkerVersionContent({
@@ -417,7 +442,13 @@ test("admission rules apply to new content without breaking persisted records", 
   assert.equal(isAdmissibleWorkerWebhookRef("hook:orders-AbCdEfGhIjKlMnOpQrStUv"), true);
   assert.equal(isAdmissibleWorkerWebhookRef("AbCdEfGhIjKlMnOpQrStUvWx"), true);
   assert.equal(isAdmissibleWorkerWebhookRef(`legacy-agent:agent-1:${"a".repeat(32)}`), true);
-  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:disabled"), true);
+  assert.equal(isAdmissibleWorkerWebhookRef(`legacy-agent:agent-1:${"A".repeat(32)}`), false);
+  // The no-token placeholder is only admissible on a disabled trigger.
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:disabled"), false);
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:disabled", false), true);
   assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:guess"), false);
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:guess", false), false);
+  // The reserved prefix cannot be used as an ordinary author-chosen prefix.
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:AbCdEfGhIjKlMnOpQrStUvWxYz"), false);
   assert.equal(isAdmissibleWorkerWebhookRef("hook:abc/../x"), false);
 });
