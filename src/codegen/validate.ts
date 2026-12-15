@@ -354,17 +354,36 @@ function createDefaultRunner(): ValidationRunner {
     }
     try {
       const final = await sandbox.waitForExec(started.id);
-      const stdout = final?.stdoutPreview ?? "";
-      const stderr = final?.stderrPreview ?? "";
-      const exitCode = typeof final?.exitCode === "number" ? final.exitCode : null;
+      if (!final) {
+        return {
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          errorMessage: "sandbox exec record was not found after waiting for it",
+        };
+      }
+      const stdout = final.stdoutPreview ?? "";
+      const stderr = final.stderrPreview ?? "";
+      const exitCode = typeof final.exitCode === "number" ? final.exitCode : null;
       const result: RunnerResult = { exitCode, stdout, stderr };
-      if (final?.status === "timeout") result.timedOut = true;
-      if (final?.errorMessage) result.errorMessage = final.errorMessage;
+      if (final.status === "timeout") result.timedOut = true;
+      if (final.errorMessage) result.errorMessage = final.errorMessage;
+      else if (final.status !== "success" && final.status !== "timeout") {
+        result.errorMessage = `sandbox exec ended with status ${final.status}`;
+      }
       return result;
     } finally {
       if (signal) signal.removeEventListener("abort", onAbort);
     }
   };
+}
+
+/**
+ * A run passed only when it exited 0. A null exit code (spawn error, cancel,
+ * vanished exec record) is a failure, never a pass.
+ */
+function runFailed(result: RunnerResult): boolean {
+  return result.exitCode !== 0;
 }
 
 const CONTAINER_TSC_COMMAND =
@@ -434,16 +453,16 @@ export async function validateFileTree(
 
     // If tsc exited non-zero but we couldn't parse a diagnostic, surface a
     // generic error so callers don't see ok=true on a real failure.
-    if (
-      typeof tscResult.exitCode === "number" &&
-      tscResult.exitCode !== 0 &&
-      tscErrors.length === 0
-    ) {
+    if (runFailed(tscResult) && tscErrors.length === 0) {
+      const how =
+        typeof tscResult.exitCode === "number"
+          ? `exited with code ${tscResult.exitCode}`
+          : "did not report an exit code";
       tscErrors.push({
         file: "<sandbox>",
         message:
           tscResult.errorMessage ??
-          `tsc exited with code ${tscResult.exitCode}${
+          `tsc ${how}${
             tscCombined.trim() ? `: ${tscCombined.trim().split(/\r?\n/).pop() ?? ""}` : ""
           }`,
         severity: "error",
@@ -510,11 +529,7 @@ export async function validateFileTree(
 
     // If vite exited non-zero but we couldn't parse a diagnostic, surface a
     // generic error so callers don't see ok=true on a real failure.
-    if (
-      typeof viteResult.exitCode === "number" &&
-      viteResult.exitCode !== 0 &&
-      viteErrors.length === 0
-    ) {
+    if (runFailed(viteResult) && viteErrors.length === 0) {
       viteErrors.push(genericViteError(viteCombined, viteResult.exitCode, viteResult.errorMessage));
     }
 

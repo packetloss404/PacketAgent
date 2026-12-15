@@ -10,6 +10,7 @@ import type {
   ProviderUsage,
 } from "./types.js";
 import { openAiToolCalls, parseToolInput } from "./tool-input.js";
+import { priceTokenUsage } from "./pricing.js";
 
 // OpenRouter (https://openrouter.ai) is a meta-provider that proxies ~200 models
 // behind a single OpenAI-compatible Chat Completions API. We hit it over HTTP
@@ -142,10 +143,22 @@ function mapFinishReason(
   }
 }
 
-function priceUsage(model: string, prompt: number, completion: number): ProviderUsage {
-  const pricing = OPENROUTER_MODEL_PRICING[model];
-  const costUsd = pricing ? (prompt * pricing.input + completion * pricing.output) / 1_000_000 : 0;
-  return { promptTokens: prompt, completionTokens: completion, costUsd };
+/**
+ * Prices by the requested model first, then the response model. Models missing
+ * from the table report costUnknown rather than a free call.
+ */
+function priceUsage(
+  requestedModel: string,
+  responseModel: string | undefined,
+  prompt: number,
+  completion: number,
+): ProviderUsage {
+  return priceTokenUsage(
+    OPENROUTER_MODEL_PRICING,
+    [requestedModel, responseModel],
+    prompt,
+    completion,
+  );
 }
 
 function authErrorMessage(status: number, body: string): string {
@@ -263,6 +276,7 @@ export class OpenRouterProvider implements LLMProvider {
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: mapFinishReason(choice?.finish_reason ?? null),
       usage: priceUsage(
+        opts.model,
         json.model,
         json.usage?.prompt_tokens ?? 0,
         json.usage?.completion_tokens ?? 0,
@@ -277,7 +291,7 @@ export class OpenRouterProvider implements LLMProvider {
     try {
       apiKey = await this.resolveApiKey(opts.workspaceId);
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 
@@ -315,7 +329,7 @@ export class OpenRouterProvider implements LLMProvider {
         signal: opts.signal,
       });
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 
@@ -335,12 +349,15 @@ export class OpenRouterProvider implements LLMProvider {
     let buffer = "";
     let prompt = 0,
       completion = 0,
-      model = opts.model;
+      model = opts.model,
+      sawUsage = false;
+    const partialUsage = (): { usage?: ProviderUsage } =>
+      sawUsage ? { usage: priceUsage(opts.model, model, prompt, completion) } : {};
 
     try {
       while (true) {
         if (opts.signal?.aborted) {
-          yield { error: "aborted" };
+          yield { error: "aborted", ...partialUsage() };
           return;
         }
         const { value, done } = await reader.read();
@@ -361,7 +378,7 @@ export class OpenRouterProvider implements LLMProvider {
               continue;
             }
             if (parsed.error) {
-              yield { error: `openrouter: ${parsed.error.message}` };
+              yield { error: `openrouter: ${parsed.error.message}`, ...partialUsage() };
               return;
             }
             if (parsed.model) model = parsed.model;
@@ -392,16 +409,20 @@ export class OpenRouterProvider implements LLMProvider {
             if (parsed.usage) {
               prompt = parsed.usage.prompt_tokens;
               completion = parsed.usage.completion_tokens;
+              sawUsage = true;
             }
           }
         }
       }
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield {
+        error: opts.signal?.aborted ? "aborted" : (error as Error).message,
+        ...partialUsage(),
+      };
       return;
     }
 
-    yield { done: true, usage: priceUsage(model, prompt, completion) };
+    yield { done: true, usage: priceUsage(opts.model, model, prompt, completion) };
   }
 
   async models(): Promise<string[]> {

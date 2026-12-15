@@ -130,3 +130,36 @@ test("Docker sandbox rejects missing network policy and writable or out-of-scope
     /invalid trusted bind mount/,
   );
 });
+
+test("Docker sandbox latches a spawn error emitted before anyone subscribes", async () => {
+  const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => true;
+  const spawnImpl = (() => {
+    // Mirrors child_process: spawn failures surface on process.nextTick.
+    process.nextTick(() => child.emit("error", new Error("spawn docker ENOENT")));
+    return child;
+  }) as unknown as typeof spawn;
+  const driver = createDockerDriver({ spawnImpl, availabilityProbe: async () => true });
+  const handle = await driver.start({
+    execId: "exec-early",
+    runtime: "node-20",
+    command: "true",
+    workingDir: "/tmp",
+    timeoutMs: 0,
+    memoryLimitMb: 256,
+    cpus: 0.5,
+    pidsLimit: 32,
+    tmpfsSizeMb: 128,
+    networkPolicy: "none",
+  });
+  // Let the nextTick error fire before subscribing.
+  await new Promise((resolve) => setImmediate(resolve));
+  const exit = await new Promise<{ exitCode: number | null; errorMessage?: string }>((resolve) => {
+    driver.subscribe(handle, () => {}, resolve);
+  });
+  assert.equal(exit.exitCode, null);
+  assert.equal(exit.errorMessage, "spawn docker ENOENT");
+});

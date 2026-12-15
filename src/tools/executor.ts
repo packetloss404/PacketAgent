@@ -110,7 +110,7 @@ export async function executeTool({
       };
       authorizeRegisteredWorkerToolExecution(ctx, tool.name);
     }
-    const result = await tool.handle(input, ctx);
+    const result = await raceAbort(tool.handle(input, ctx), internalCtrl.signal);
     return {
       id,
       toolName: tool.name,
@@ -140,6 +140,41 @@ export async function executeTool({
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** How long a handler may take to wind down after its signal aborts. */
+const ABORT_GRACE_MS = 1_000;
+
+/**
+ * Settles with the handler. Once the signal aborts the handler gets a short
+ * grace period to return its own (canceled/killed) result; after that the
+ * race rejects, so a handler that ignores its signal can no longer hold the
+ * caller past the deadline. Its eventual settlement is then ignored.
+ */
+function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  work.catch(() => {});
+  return new Promise<T>((resolve, reject) => {
+    let graceTimer: NodeJS.Timeout | null = null;
+    const onAbort = (): void => {
+      graceTimer = setTimeout(() => reject(new Error("tool aborted")), ABORT_GRACE_MS);
+    };
+    const finish = (): void => {
+      signal.removeEventListener("abort", onAbort);
+      if (graceTimer) clearTimeout(graceTimer);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        finish();
+        resolve(value);
+      },
+      (error: unknown) => {
+        finish();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
 }
 
 function describeToolEffect(

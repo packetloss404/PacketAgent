@@ -1,5 +1,9 @@
 import { recordedCall } from "../providers/ledger.js";
-import { getDefaultRouter } from "../providers/router.js";
+import {
+  agentProviderRouteKey,
+  getDefaultRouter,
+  type ProviderRouter,
+} from "../providers/router.js";
 import type {
   ProviderCallResult,
   ProviderMessage,
@@ -7,7 +11,7 @@ import type {
   ProviderStopDetails,
   ProviderToolDef,
 } from "../providers/types.js";
-import { providerGenerationPolicy } from "../providers/catalog.js";
+import { providerGenerationPolicy, providerModel } from "../providers/catalog.js";
 import { malformedToolCalls } from "../providers/tool-input.js";
 import { getDefaultToolRegistry } from "./registry.js";
 import { executeTool } from "./executor.js";
@@ -45,6 +49,27 @@ function toolDefForProvider(tool: ToolDefinition): ProviderToolDef {
   return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
 }
 
+/**
+ * Resolves the provider/model for a loop. An explicit providerName always wins;
+ * without a model it uses the route's model when the route already targets
+ * that provider, then the provider's agent route, then its catalog default.
+ */
+function resolveAgentRoute(
+  router: ProviderRouter,
+  input: Pick<AgentLoopInput, "routeKey" | "providerName" | "model">,
+): { provider: ProviderName; model: string } {
+  const routed = router.resolve(input.routeKey);
+  const provider = input.providerName;
+  if (!provider) return { provider: routed.provider, model: input.model ?? routed.model };
+  if (input.model) return { provider, model: input.model };
+  if (routed.provider === provider) return { provider, model: routed.model };
+  if (provider !== "stub") {
+    const agentRoute = router.resolve(agentProviderRouteKey(provider));
+    if (agentRoute.provider === provider) return { provider, model: agentRoute.model };
+  }
+  return { provider, model: providerModel(provider, "smart") };
+}
+
 export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
   const registry = getDefaultToolRegistry();
   const tools = (input.toolNames ?? registry.list().map((t) => t.name))
@@ -52,10 +77,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     .filter((t): t is ToolDefinition => Boolean(t));
   const toolDefs = tools.map(toolDefForProvider);
   const router = getDefaultRouter();
-  const route =
-    input.providerName && input.model
-      ? { provider: input.providerName, model: input.model }
-      : { ...router.resolve(input.routeKey), ...(input.model ? { model: input.model } : {}) };
+  const route = resolveAgentRoute(router, input);
   if (route.provider !== "stub" && !router.has(route.provider)) {
     throw new Error(`provider "${route.provider}" is not registered for agent execution`);
   }

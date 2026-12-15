@@ -32,6 +32,11 @@ import { openAiToolCalls, parseToolInput } from "./tool-input.js";
 //                           for the local provider's default. Useful when the
 //                           remote server only serves one specific model
 //                           (e.g. vLLM serving qwen2.5-coder-32b-instruct).
+//
+// Cost: every usage this provider reports has costUsd 0 WITHOUT costUnknown.
+// The endpoint is operator-run infrastructure (local or LAN), so PacketAgent
+// never pays a per-token price for it; budget caps on time, iterations and
+// tokens still apply.
 // =============================================================================
 
 export const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434";
@@ -463,7 +468,7 @@ export class OllamaProvider implements LLMProvider {
         }
       }
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 
@@ -681,7 +686,7 @@ export class OllamaProvider implements LLMProvider {
         }
       }
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 

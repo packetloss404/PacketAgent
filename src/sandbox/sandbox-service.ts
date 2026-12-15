@@ -410,55 +410,76 @@ export class SandboxService {
     }
 
     const startedAt = this.nowFn().toISOString();
-    const startedRecord = await this.persistUpdate(id, {
-      sandboxId: handle.sandboxId,
-      status: "running",
-      startedAt,
+    const stdoutBuffer = new BufferedStream(PREVIEW_BYTE_BUDGET);
+    const stderrBuffer = new BufferedStream(PREVIEW_BYTE_BUDGET);
+
+    // Subscribe before any further await: an exit (spawn error, instant
+    // command) can fire while the running status is being persisted. Exit
+    // handling waits until the exec is registered as active.
+    let markRegistered!: () => void;
+    const registered = new Promise<void>((resolve) => {
+      markRegistered = resolve;
     });
+    let fallbackRecord: SandboxExecRecord = queuedRecord;
+    let resolveCompletion!: (record: SandboxExecRecord) => void;
+    const completion = new Promise<SandboxExecRecord>((resolve) => {
+      resolveCompletion = resolve;
+    });
+    const subscription = driver.subscribe(
+      handle,
+      (chunk) => {
+        void this.onChunk(id, chunk, stdoutBuffer, stderrBuffer);
+      },
+      (exit) => {
+        registered
+          .then(() => this.onExit(id, exit, stdoutBuffer, stderrBuffer, startedAt))
+          .then(resolveCompletion)
+          .catch((err) => {
+            // Make absolutely sure we always resolve so /stream callers don't hang
+            const record = this.active.get(id)?.record ?? fallbackRecord;
+            resolveCompletion({
+              ...record,
+              status: "failed",
+              errorMessage: err instanceof Error ? err.message : String(err),
+              updatedAt: this.nowFn().toISOString(),
+            });
+          });
+      },
+    );
+
+    let startedRecord: SandboxExecRecord | null;
+    try {
+      startedRecord = await this.persistUpdate(id, {
+        sandboxId: handle.sandboxId,
+        status: "running",
+        startedAt,
+      });
+    } catch (error) {
+      subscription.unsubscribe();
+      await driver.cancel(handle).catch(() => {});
+      await egressMaterialization?.cleanup().catch(() => {});
+      throw error;
+    }
     if (!startedRecord) {
+      subscription.unsubscribe();
       await driver.cancel(handle).catch(() => {});
       await handle.done.catch(() => {});
       await egressMaterialization?.cleanup().catch(() => {});
       throw new Error("sandbox exec record disappeared after start");
     }
+    fallbackRecord = startedRecord;
 
-    const stdoutBuffer = new BufferedStream(PREVIEW_BYTE_BUDGET);
-    const stderrBuffer = new BufferedStream(PREVIEW_BYTE_BUDGET);
-
-    const completion = new Promise<SandboxExecRecord>((resolve) => {
-      const subscription = driver.subscribe(
-        handle,
-        (chunk) => this.onChunk(id, chunk, stdoutBuffer, stderrBuffer),
-        (exit) => {
-          this.onExit(id, exit, stdoutBuffer, stderrBuffer, startedAt)
-            .then(resolve)
-            .catch((err) => {
-              // Make absolutely sure we always resolve so /stream callers don't hang
-              const record = this.active.get(id)?.record ?? startedRecord;
-              const fallback: SandboxExecRecord = {
-                ...record,
-                status: "failed",
-                errorMessage: err instanceof Error ? err.message : String(err),
-                updatedAt: this.nowFn().toISOString(),
-              };
-              resolve(fallback);
-            });
-        },
-      );
-      this.active.set(id, {
-        record: startedRecord,
-        driver,
-        handle,
-        subscription,
-        stdoutBuffer,
-        stderrBuffer,
-        cleanup: egressMaterialization?.cleanup ?? (async () => {}),
-        done: Promise.resolve(startedRecord), // overwritten below
-      });
+    this.active.set(id, {
+      record: startedRecord,
+      driver,
+      handle,
+      subscription,
+      stdoutBuffer,
+      stderrBuffer,
+      cleanup: egressMaterialization?.cleanup ?? (async () => {}),
+      done: completion,
     });
-
-    const active = this.active.get(id);
-    if (active) active.done = completion;
+    markRegistered();
 
     this.emitUpdate(startedRecord);
     return startedRecord;

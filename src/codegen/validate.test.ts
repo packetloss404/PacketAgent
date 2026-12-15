@@ -372,3 +372,41 @@ test("vite build success with non-empty stdout: no errors bubble up", async () =
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(result.phases, { typecheck: "passed", build: "passed" });
 });
+
+test("a typecheck run with a null exit code and an error message fails validation", async () => {
+  const calls: string[] = [];
+  const result = await validateFileTree(SAMPLE_FILES, {
+    runner: async ({ command }) => {
+      calls.push(command);
+      return { exitCode: null, stdout: "", stderr: "", errorMessage: "spawn docker ENOENT" };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors[0]!.message, "spawn docker ENOENT");
+  assert.equal(result.errors[0]!.phase, "typecheck");
+  assert.deepEqual(result.phases, { typecheck: "failed", build: "skipped" });
+  assert.equal(calls.length, 1);
+});
+
+test("a build run with a null exit code fails validation even without an error message", async () => {
+  let call = 0;
+  const result = await validateFileTree(SAMPLE_FILES, {
+    runner: async (): Promise<RunnerResult> => {
+      call += 1;
+      return call === 1
+        ? { exitCode: 0, stdout: "", stderr: "" }
+        : { exitCode: null, stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.phases, { typecheck: "passed", build: "failed" });
+  assert.equal(result.errors[0]!.phase, "build");
+});
+
+test("a typecheck run with a null exit code and no message reports a generic failure", async () => {
+  const result = await validateFileTree(SAMPLE_FILES, {
+    runner: async () => ({ exitCode: null, stdout: "", stderr: "" }),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors[0]!.message, /tsc did not report an exit code/);
+});

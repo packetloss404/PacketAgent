@@ -13,6 +13,7 @@ import type {
   ProviderUsage,
 } from "./types.js";
 import { openAiToolCalls, parseToolInput } from "./tool-input.js";
+import { priceTokenUsage } from "./pricing.js";
 
 type ChatCompletion = OpenAI.Chat.Completions.ChatCompletion;
 type ChatCompletionChunk = OpenAI.Chat.Completions.ChatCompletionChunk;
@@ -65,6 +66,20 @@ export const OPENAI_MODEL_PRICING: Record<string, { input: number; output: numbe
   "gpt-4.1": { input: 2.5, output: 10 },
   "gpt-4.1-mini": { input: 0.15, output: 0.6 },
 };
+
+/**
+ * Dated snapshots billed differently from the alias they would normalize to.
+ * They are priced only on an exact table match, otherwise reported unpriced.
+ */
+const OPENAI_EXACT_ONLY_SNAPSHOTS: ReadonlySet<string> = new Set(["gpt-4o-2024-05-13"]);
+
+/**
+ * o-series reasoning models reject `max_tokens` (they take
+ * `max_completion_tokens`) and any non-default `temperature`.
+ */
+export function isOpenAIReasoningModel(model: string): boolean {
+  return /^o\d+(?:$|-)/.test(model.trim());
+}
 
 /**
  * Maps provider messages onto Chat Completions messages, replaying assistant
@@ -140,18 +155,40 @@ function refusalDetails(
   };
 }
 
-function priceUsage(model: string, prompt: number, completion: number): ProviderUsage {
-  const pricing = OPENAI_MODEL_PRICING[model];
-  const costUsd = pricing ? (prompt * pricing.input + completion * pricing.output) / 1_000_000 : 0;
-  return { promptTokens: prompt, completionTokens: completion, costUsd };
+/**
+ * Prices by the requested model first, then the response model: the API
+ * reports dated snapshots (`gpt-4o-mini-2024-07-18`) for alias requests.
+ */
+function priceUsage(
+  requestedModel: string,
+  responseModel: string | undefined,
+  prompt: number,
+  completion: number,
+): ProviderUsage {
+  return priceTokenUsage(
+    OPENAI_MODEL_PRICING,
+    [requestedModel, responseModel],
+    prompt,
+    completion,
+    {
+      exactOnly: OPENAI_EXACT_ONLY_SNAPSHOTS,
+    },
+  );
 }
 
-function buildRequest(opts: ProviderCallOptions): ChatCompletionCreateParamsNonStreaming {
+export function buildOpenAIRequest(
+  opts: ProviderCallOptions,
+): ChatCompletionCreateParamsNonStreaming {
+  const reasoning = isOpenAIReasoningModel(opts.model);
   return {
     model: opts.model,
     messages: buildOpenAIChatMessages(opts.messages),
-    ...(opts.maxTokens !== undefined ? { max_tokens: opts.maxTokens } : {}),
-    ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+    ...(opts.maxTokens !== undefined
+      ? reasoning
+        ? { max_completion_tokens: opts.maxTokens }
+        : { max_tokens: opts.maxTokens }
+      : {}),
+    ...(opts.temperature !== undefined && !reasoning ? { temperature: opts.temperature } : {}),
     ...(opts.tools && opts.tools.length > 0 ? { tools: mapTools(opts.tools) } : {}),
     ...(opts.structuredOutput
       ? { response_format: mapStructuredOutput(opts.structuredOutput) }
@@ -196,7 +233,7 @@ export class OpenAIProvider implements LLMProvider {
   async call(opts: ProviderCallOptions): Promise<ProviderCallResult> {
     const apiKey = await this.resolveApiKey(opts.workspaceId);
     const client = this.clientFactory(apiKey, this.baseURL);
-    const response = await client.chat.completions.create(buildRequest(opts), {
+    const response = await client.chat.completions.create(buildOpenAIRequest(opts), {
       signal: opts.signal,
     });
     const choice = response.choices[0];
@@ -219,7 +256,12 @@ export class OpenAIProvider implements LLMProvider {
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: refusal ? "refusal" : mapFinishReason(rawFinish),
       ...(stopDetails ? { stopDetails } : {}),
-      usage: priceUsage(response.model, usage?.prompt_tokens ?? 0, usage?.completion_tokens ?? 0),
+      usage: priceUsage(
+        opts.model,
+        response.model,
+        usage?.prompt_tokens ?? 0,
+        usage?.completion_tokens ?? 0,
+      ),
       model: response.model,
       providerName: "openai",
     };
@@ -234,27 +276,36 @@ export class OpenAIProvider implements LLMProvider {
       return;
     }
     const client = this.clientFactory(apiKey, this.baseURL);
-    const params: ChatCompletionCreateParamsStreaming = { ...buildRequest(opts), stream: true };
+    // Without include_usage the API streams no usage at all and the call is
+    // recorded as zero tokens.
+    const params: ChatCompletionCreateParamsStreaming = {
+      ...buildOpenAIRequest(opts),
+      stream: true,
+      stream_options: { include_usage: true },
+    };
 
     let stream: OpenAIChatStream;
     try {
       stream = await client.chat.completions.create(params, { signal: opts.signal });
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 
     const partials = new Map<number, { id?: string; name?: string; argsAccum: string }>();
     let prompt = 0;
     let completion = 0;
-    let model = opts.model;
+    let sawUsage = false;
+    let model: string | undefined;
     let finishReason: ProviderFinishReason | undefined;
     let refusal = "";
+    const partialUsage = (): { usage?: ProviderUsage } =>
+      sawUsage ? { usage: priceUsage(opts.model, model, prompt, completion) } : {};
 
     try {
       for await (const chunk of stream) {
         if (opts.signal?.aborted) {
-          yield { error: "aborted" };
+          yield { error: "aborted", ...partialUsage() };
           return;
         }
         if (chunk.model) model = chunk.model;
@@ -283,16 +334,20 @@ export class OpenAIProvider implements LLMProvider {
         if (chunk.usage) {
           prompt = chunk.usage.prompt_tokens;
           completion = chunk.usage.completion_tokens;
+          sawUsage = true;
         }
       }
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield {
+        error: opts.signal?.aborted ? "aborted" : (error as Error).message,
+        ...partialUsage(),
+      };
       return;
     }
 
     yield {
       done: true,
-      usage: priceUsage(model, prompt, completion),
+      usage: priceUsage(opts.model, model, prompt, completion),
       ...(finishReason ? { finishReason } : {}),
       ...(finishReason === "refusal"
         ? { stopDetails: { category: null, explanation: refusal || null } }
