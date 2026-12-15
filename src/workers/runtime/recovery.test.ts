@@ -171,6 +171,55 @@ test("recovery quarantines a checkpoint whose chained digest was corrupted", asy
   assert.match(harness.run.error ?? "", /digest/i);
 });
 
+test("recovery fails a run whose execution job was dead-lettered instead of requeueing it forever", async () => {
+  const harness = await recoveryHarness();
+  // The supervisor escaped without a terminal state on every attempt; the job
+  // handler released the lease and the scheduler dead-lettered the job.
+  harness.data.workerRuns[0] = (({ runtimeLease: _lease, ...run }) => run)(harness.run);
+  Object.assign(harness.job, {
+    status: "failed",
+    attempts: 3,
+    maxAttempts: 3,
+    error: "Worker checkpoint persistence failed: validation",
+    completedAt: harness.now().toISOString(),
+  });
+  delete harness.job.startedAt;
+  harness.advance(30_000);
+
+  const first = await harness.recovery.recoverExpired();
+  const second = await harness.recovery.recoverExpired();
+
+  assert.deepEqual(first.failedRunIds, ["run-1"]);
+  assert.deepEqual(first.requeuedRunIds, []);
+  assert.equal(second.inspected, 0);
+  assert.equal(harness.run.status, "failed");
+  assert.equal(harness.run.terminalReason, "unhandled_error");
+  assert.match(harness.run.error ?? "", /exhausted 3 attempts/);
+  assert.equal(harness.job.status, "failed");
+  assert.equal(
+    harness.data.workerEvents.filter((event) => event.type === "worker.run.recovery_queued").length,
+    0,
+  );
+  assert.equal(
+    harness.data.workerEvents.some(
+      (event) =>
+        event.type === "worker.run.terminal" && event.data?.cause === "execution_dead_lettered",
+    ),
+    true,
+  );
+});
+
+test("recovery still requeues a failed job that has attempts left", async () => {
+  const harness = await recoveryHarness();
+  Object.assign(harness.job, { status: "failed", attempts: 1, maxAttempts: 3 });
+  harness.advance(2_000);
+
+  const recovered = await harness.recovery.recoverExpired();
+
+  assert.deepEqual(recovered.requeuedRunIds, ["run-1"]);
+  assert.equal(harness.job.status, "queued");
+});
+
 interface RecoveryHarness {
   readonly data: PacketAgentData;
   readonly store: {

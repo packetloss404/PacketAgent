@@ -55,6 +55,28 @@ export class WorkerRollingBudgetExceededError extends Error {
   }
 }
 
+/**
+ * A denial carries `settledAmount` (settled spend in the window, excluding
+ * outstanding reservations) when the rolling-budget service produced it.
+ */
+export type WorkerRollingBudgetDenial = Extract<
+  WorkerRollingBudgetReserveResult,
+  { readonly allowed: false }
+> & { readonly settledAmount?: number };
+
+/**
+ * True when a denial is caused only by other outstanding (unsettled)
+ * reservations: settled spend plus the requested amount still fits the limit,
+ * so the request can succeed once those reservations settle or are released.
+ */
+export function isDeferrableWorkerRollingBudgetDenial(denial: WorkerRollingBudgetDenial): boolean {
+  return (
+    typeof denial.settledAmount === "number" &&
+    Number.isFinite(denial.settledAmount) &&
+    denial.settledAmount + denial.requestedAmount <= denial.limit
+  );
+}
+
 export function createWorkerRollingBudgetService(
   dependencies: WorkerRollingBudgetServiceDependencies = {},
 ): WorkerRollingBudgetPort {
@@ -286,7 +308,7 @@ function assertRunIdentity(run: WorkerRun, input: WorkerRollingBudgetReserveInpu
 function evaluateLimits(
   data: PacketAgentData,
   input: WorkerRollingBudgetReserveInput,
-): Extract<WorkerRollingBudgetReserveResult, { readonly allowed: false }> | null {
+): WorkerRollingBudgetDenial | null {
   const cutoff = input.now.getTime() - input.policy.windowMs;
   const workspaceLimit = workerRollingBudgetLimitForKind(input.policy.workspace, input.kind);
   const deploymentLimit = workerRollingBudgetLimitForKind(input.policy.deployment, input.kind);
@@ -304,12 +326,14 @@ function evaluateLimits(
       kind: input.kind,
       requestedAmount: input.amount,
       reservedAndSettledAmount: workspaceUsage,
+      settledAmount: sumSettled(relevant),
       limit: workspaceLimit,
     };
   }
-  const deploymentUsage = sumCharges(
-    relevant.filter((record) => record.workerDeploymentId === input.workerDeploymentId),
+  const deploymentRecords = relevant.filter(
+    (record) => record.workerDeploymentId === input.workerDeploymentId,
   );
+  const deploymentUsage = sumCharges(deploymentRecords);
   if (deploymentUsage + input.amount > deploymentLimit) {
     return {
       allowed: false,
@@ -317,10 +341,15 @@ function evaluateLimits(
       kind: input.kind,
       requestedAmount: input.amount,
       reservedAndSettledAmount: deploymentUsage,
+      settledAmount: sumSettled(deploymentRecords),
       limit: deploymentLimit,
     };
   }
   return null;
+}
+
+function sumSettled(records: readonly WorkerBudgetReservationRecord[]): number {
+  return sumCharges(records.filter((record) => record.status === "settled"));
 }
 
 function chargedInWindow(record: WorkerBudgetReservationRecord, cutoff: number): boolean {

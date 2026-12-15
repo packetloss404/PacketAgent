@@ -37,6 +37,8 @@ export interface WorkerRecoveryResult {
   readonly inspected: number;
   readonly requeuedRunIds: readonly string[];
   readonly quarantinedRunIds: readonly string[];
+  /** Runs whose execution job exhausted its attempts and were failed instead of requeued. */
+  readonly failedRunIds: readonly string[];
   readonly unchangedRunIds: readonly string[];
 }
 
@@ -63,6 +65,7 @@ export function createWorkerRecoveryCoordinator(
       const result = await mutateStore((data) => {
         const requeuedRunIds: string[] = [];
         const quarantinedRunIds: string[] = [];
+        const failedRunIds: string[] = [];
         const unchangedRunIds: string[] = [];
         const candidates = data.workerRuns.filter((run) => run.status === "running");
 
@@ -80,6 +83,16 @@ export function createWorkerRecoveryCoordinator(
           if (unsafeReason) {
             quarantineRun(data, run, executionJobs, unsafeReason, timestamp, id("event"));
             quarantinedRunIds.push(run.id);
+            continue;
+          }
+
+          // The scheduler already retried this execution to its attempt limit
+          // and dead-lettered it. Requeueing would replay the same deterministic
+          // failure forever, so end the run with an explicit reason instead.
+          const deadLettered = deadLetteredExecutionJob(executionJobs);
+          if (deadLettered) {
+            failDeadLetteredRun(data, run, deadLettered, timestamp, id("event"));
+            failedRunIds.push(run.id);
             continue;
           }
 
@@ -103,6 +116,7 @@ export function createWorkerRecoveryCoordinator(
           inspected: candidates.length,
           requeuedRunIds,
           quarantinedRunIds,
+          failedRunIds,
           unchangedRunIds,
         };
       });
@@ -253,6 +267,51 @@ function requeueExecutionJob(
     scheduledAt: now.toISOString(),
     createdAt: now.toISOString(),
     updatedAt: now.toISOString(),
+  });
+}
+
+function deadLetteredExecutionJob(jobs: readonly JobRecord[]): JobRecord | undefined {
+  if (jobs.some((job) => job.status === "running" || job.status === "queued")) return undefined;
+  const latest = jobs.at(-1);
+  return latest && latest.status === "failed" && latest.attempts >= latest.maxAttempts
+    ? latest
+    : undefined;
+}
+
+function failDeadLetteredRun(
+  data: PacketAgentData,
+  run: WorkerRun,
+  job: JobRecord,
+  now: Date,
+  eventId: string,
+): void {
+  const current = requireRun(data, run.workspaceId, run.id);
+  const { runtimeLease: _expired, ...withoutLease } = current;
+  const cause = job.error ? redactedErrorMessage(job.error) : "unknown error";
+  const next: WorkerRun = {
+    ...withoutLease,
+    status: "failed",
+    revision: current.revision + 1,
+    terminalReason: "unhandled_error",
+    error: `Worker execution job ${job.id} exhausted ${job.attempts} attempts: ${cause}`,
+    updatedAt: now.toISOString(),
+    completedAt: now.toISOString(),
+  };
+  assertWorkerRunUpdate(current, next);
+  replaceRun(data, next);
+  appendRecoveryEvent(data, eventId, next, {
+    type: "worker.run.terminal",
+    summary: "Worker recovery failed a run whose execution job exhausted its retry attempts.",
+    data: {
+      workerRunId: next.id,
+      status: next.status,
+      terminalReason: "unhandled_error",
+      cause: "execution_dead_lettered",
+      workerJobId: job.id,
+      attempts: job.attempts,
+      runRevision: next.revision,
+    },
+    occurredAt: now.toISOString(),
   });
 }
 

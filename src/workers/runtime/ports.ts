@@ -36,15 +36,24 @@ export interface WorkerRuntimeToolDefinition {
 }
 
 export interface WorkerRuntimeToolCall {
+  /**
+   * Run-unique action id. The supervisor derives it from the iteration, the
+   * call's position in the plan, and the provider-local tool-call id, so it is
+   * safe to use for receipts, approvals, and checkpoints.
+   */
   readonly id: string;
   readonly name: string;
   readonly input: JsonObject;
+  /** The provider-local tool-call id, kept for provenance and provider replay. */
+  readonly providerToolCallId?: string;
 }
 
 export interface WorkerRuntimeProviderUsage {
   readonly promptTokens: number;
   readonly completionTokens: number;
   readonly costUsd: number;
+  /** True when the provider could not price the call (for example an unpriced model). */
+  readonly costUnknown?: boolean;
 }
 
 export interface WorkerRuntimeProviderResult {

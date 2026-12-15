@@ -126,9 +126,7 @@ export function createWorkerAttentionService(
         }
 
         const requestKey = attentionRequestKey(input);
-        const existing = data.workerAttentionRequests.find(
-          (record) => record.workspaceId === run.workspaceId && record.requestKey === requestKey,
-        );
+        const existing = findAttentionForAction(data, input, requestKey);
         if (existing) {
           assertAttentionDecisionBinding(existing, input);
           const approval = claimAttentionGrant(data, existing, input.actionId, timestamp);
@@ -369,7 +367,29 @@ function requireAttention(
   return attention;
 }
 
+/**
+ * Binds an attention request to one action of one iteration. Provider-local
+ * tool-call ids repeat across iterations, so the iteration is part of the key:
+ * an approval for iteration 1's call can never satisfy a later iteration's call
+ * that happens to reuse the same id.
+ */
 function attentionRequestKey(input: WorkerAttentionResolutionInput): string {
+  return digest({
+    workspaceId: input.workspaceId,
+    workerRunId: input.workerRunId,
+    workerVersionId: input.workerVersionId,
+    workerVersionContentDigest: input.context.version.contentDigest,
+    workerDeploymentId: input.context.deployment.id,
+    iteration: input.cursor.iteration,
+    actionId: input.actionId,
+    capabilityId: input.policyDecision.capabilityId,
+    operationDigest: input.policyDecision.operationDigest,
+    policyDigest: input.policyDecision.policyDigest,
+  });
+}
+
+/** The pre-iteration key, kept only to resume attention already pending for this run. */
+function legacyAttentionRequestKey(input: WorkerAttentionResolutionInput): string {
   return digest({
     workspaceId: input.workspaceId,
     workerRunId: input.workerRunId,
@@ -381,6 +401,26 @@ function attentionRequestKey(input: WorkerAttentionResolutionInput): string {
     operationDigest: input.policyDecision.operationDigest,
     policyDigest: input.policyDecision.policyDigest,
   });
+}
+
+function findAttentionForAction(
+  data: PacketAgentData,
+  input: WorkerAttentionResolutionInput,
+  requestKey: string,
+): WorkerAttentionRequest | undefined {
+  const current = data.workerAttentionRequests.find(
+    (record) => record.workspaceId === input.workspaceId && record.requestKey === requestKey,
+  );
+  if (current) return current;
+  // Attention created before iteration-bound keys is reused only while the
+  // run's checkpoint still lists it as pending for the action being resumed.
+  const legacyKey = legacyAttentionRequestKey(input);
+  return data.workerAttentionRequests.find(
+    (record) =>
+      record.workspaceId === input.workspaceId &&
+      record.requestKey === legacyKey &&
+      input.pendingApprovalIds.includes(record.id),
+  );
 }
 
 function makeAttentionRequest(
