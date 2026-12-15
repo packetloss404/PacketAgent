@@ -148,7 +148,8 @@ function mapFinishReason(
 
 /**
  * Prices by the requested model first, then the response model. Models missing
- * from the table report costUnknown rather than a free call.
+ * from the table report costUnknown with a conservative estimate (the table's
+ * highest input and output rates) rather than a free call.
  */
 function priceUsage(
   requestedModel: string,

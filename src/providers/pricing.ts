@@ -84,8 +84,29 @@ export function lookupModelPrice(
 }
 
 /**
- * Prices plain prompt/completion usage. When no model resolves, costUsd is 0
- * and costUnknown is true so budget enforcement fails closed.
+ * The most expensive input and output rates across one or more of a provider's
+ * own price tables (each rate maximized independently). Used to estimate an
+ * unpriced model's cost conservatively instead of treating it as free or as
+ * the caller's whole remaining budget. Returns `{ input: 0, output: 0 }` only
+ * when every table is empty.
+ */
+export function conservativePrice(...tables: readonly ModelPriceTable[]): ModelPrice {
+  let input = 0;
+  let output = 0;
+  for (const table of tables) {
+    for (const price of Object.values(table)) {
+      if (Number.isFinite(price.input)) input = Math.max(input, price.input);
+      if (Number.isFinite(price.output)) output = Math.max(output, price.output);
+    }
+  }
+  return { input, output };
+}
+
+/**
+ * Prices plain prompt/completion usage. When no model resolves, the call is
+ * still marked costUnknown, but costUsd is a conservative estimate at the
+ * table's most expensive input and output rates (see conservativePrice) so
+ * budget enforcement charges a bounded upper estimate rather than zero.
  */
 export function priceTokenUsage(
   table: ModelPriceTable,
@@ -95,11 +116,12 @@ export function priceTokenUsage(
   options: PriceLookupOptions = {},
 ): ProviderUsage {
   const price = lookupModelPrice(table, models, options);
-  if (!price) return { promptTokens, completionTokens, costUsd: 0, costUnknown: true };
+  const rate = price ?? conservativePrice(table);
   return {
     promptTokens,
     completionTokens,
-    costUsd: (promptTokens * price.input + completionTokens * price.output) / 1_000_000,
+    costUsd: (promptTokens * rate.input + completionTokens * rate.output) / 1_000_000,
+    ...(price ? {} : { costUnknown: true }),
   };
 }
 

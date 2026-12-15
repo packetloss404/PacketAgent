@@ -1147,27 +1147,71 @@ test("an unmatched evaluation at the cap still ends on the provider-cost bound",
   assert.equal(result.run.terminalReason, "provider_cost");
 });
 
-test("an unpriced provider call settles and charges its full reservation", async () => {
+function recordingBudgetPort(reserved: number[], settled: number[]): WorkerRollingBudgetPort {
+  const permissive = createPermissiveWorkerBudgetPort();
+  return {
+    ...permissive,
+    async reserve(input) {
+      reserved.push(input.amount);
+      return await permissive.reserve(input);
+    },
+    async settle(input) {
+      settled.push(input.actualAmount);
+      return await permissive.settle(input);
+    },
+  };
+}
+
+test("an unpriced provider call is charged its estimate and a second iteration still runs", async () => {
   const settled: number[] = [];
   const reserved: number[] = [];
-  const permissive = createPermissiveWorkerBudgetPort();
+  let evaluations = 0;
+  const unpriced = { promptTokens: 200, completionTokens: 100, costUsd: 0.02, costUnknown: true };
   const harness = runtimeHarness({
     budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
-    rollingBudgets: {
-      ...permissive,
-      async reserve(input) {
-        reserved.push(input.amount);
-        return await permissive.reserve(input);
-      },
-      async settle(input) {
-        settled.push(input.actualAmount);
-        return await permissive.settle(input);
-      },
+    rollingBudgets: recordingBudgetPort(reserved, settled),
+    provider: async (request) => {
+      if (request.phase === "plan")
+        return providerResult({ content: "candidate", usage: unpriced });
+      evaluations += 1;
+      return providerResult({
+        content: JSON.stringify({
+          predicateId: "release-decision",
+          matched: evaluations >= 2,
+          evidence: evaluations >= 2 ? "done" : "more",
+        }),
+        usage: unpriced,
+      });
     },
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "completed");
+  assert.equal(result.run.budgetUsage.iterations, 2);
+  assert.deepEqual(settled, [0.02, 0.02, 0.02, 0.02]);
+  // Each reservation is the run's remaining budget, which shrinks only by the
+  // small estimate rather than being consumed whole by the first call.
+  assert.equal(reserved.length, 4);
+  assert.ok(reserved.every((amount) => amount > 0.4));
+  assert.ok(Math.abs(result.run.budgetUsage.providerCostUsd - 0.08) < 1e-9);
+  const unpricedEvents = harness.events.filter(
+    (event) => event.type === "worker.provider.cost_unpriced",
+  );
+  assert.equal(unpricedEvents.length, 4);
+  assert.ok(unpricedEvents.every((event) => event.data?.chargedCostUsd === 0.02));
+});
+
+test("an unpriced estimate above the reservation is capped at the reservation", async () => {
+  const settled: number[] = [];
+  const reserved: number[] = [];
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    rollingBudgets: recordingBudgetPort(reserved, settled),
     provider: async () =>
       providerResult({
         content: "candidate",
-        usage: { promptTokens: 1, completionTokens: 1, costUsd: 0, costUnknown: true },
+        usage: { promptTokens: 1_000_000, completionTokens: 1, costUsd: 5, costUnknown: true },
       }),
   });
 
@@ -1185,6 +1229,27 @@ test("an unpriced provider call settles and charges its full reservation", async
     ),
     true,
   );
+});
+
+test("an unpriced call with no usable estimate still fails closed at its full reservation", async () => {
+  const settled: number[] = [];
+  const reserved: number[] = [];
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    rollingBudgets: recordingBudgetPort(reserved, settled),
+    provider: async () =>
+      providerResult({
+        content: "candidate",
+        usage: { promptTokens: 1, completionTokens: 1, costUsd: 0, costUnknown: true },
+      }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.deepEqual(reserved, [0.5]);
+  assert.deepEqual(settled, [0.5]);
+  assert.equal(result.run.status, "budget_exhausted");
+  assert.equal(result.run.terminalReason, "provider_cost");
 });
 
 test("a rolling denial caused only by outstanding reservations defers instead of ending the run", async () => {

@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lookupModelPrice, modelIdCandidates, priceTokenUsage } from "../pricing.js";
+import {
+  conservativePrice,
+  lookupModelPrice,
+  modelIdCandidates,
+  priceTokenUsage,
+} from "../pricing.js";
 import { ANTHROPIC_MODEL_PRICING } from "../anthropic.js";
 import { OPENAI_MODEL_PRICING } from "../openai.js";
 import { GEMINI_MODEL_PRICING, GeminiProvider } from "../gemini.js";
@@ -33,17 +38,31 @@ test("lookupModelPrice tries each model in order and honours exactOnly", () => {
   );
 });
 
-test("priceTokenUsage marks unpriced models costUnknown instead of free", () => {
-  const table: ModelPriceTable = { known: { input: 1, output: 2 } };
+test("conservativePrice takes each table's highest input and output rate independently", () => {
+  const table: ModelPriceTable = {
+    cheapIn: { input: 1, output: 40 },
+    dearIn: { input: 9, output: 3 },
+  };
+  assert.deepEqual(conservativePrice(table), { input: 9, output: 40 });
+  assert.deepEqual(conservativePrice(table, { more: { input: 12, output: 1 } }), {
+    input: 12,
+    output: 40,
+  });
+  assert.deepEqual(conservativePrice({}), { input: 0, output: 0 });
+});
+
+test("priceTokenUsage marks unpriced models costUnknown with a conservative estimate", () => {
+  const table: ModelPriceTable = { known: { input: 1, output: 2 }, dear: { input: 4, output: 1 } };
   assert.deepEqual(priceTokenUsage(table, ["known"], 1_000_000, 1_000_000), {
     promptTokens: 1_000_000,
     completionTokens: 1_000_000,
     costUsd: 3,
   });
-  assert.deepEqual(priceTokenUsage(table, ["mystery"], 10, 20), {
-    promptTokens: 10,
-    completionTokens: 20,
-    costUsd: 0,
+  // Unpriced: input at the dearest input rate (4), output at the dearest output rate (2).
+  assert.deepEqual(priceTokenUsage(table, ["mystery"], 1_000_000, 1_000_000), {
+    promptTokens: 1_000_000,
+    completionTokens: 1_000_000,
+    costUsd: 6,
     costUnknown: true,
   });
 });
@@ -150,7 +169,7 @@ test("OpenAI-compatible providers report costUnknown for unpriced models (call a
       ...CALL,
       model: "future-model",
     });
-    assert.equal(result.usage.costUsd, 0);
+    assert.ok(result.usage.costUsd > 0, `${result.providerName} estimates unpriced cost`);
     assert.equal(result.usage.costUnknown, true, `${result.providerName} call`);
 
     let doneUsage: { costUnknown?: boolean } | undefined;

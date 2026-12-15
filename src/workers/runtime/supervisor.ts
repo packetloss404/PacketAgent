@@ -530,7 +530,7 @@ export async function runWorkerSupervisor(
     await awaitBounded((operationSignal) => ports.clock.sleep(backoffMs, operationSignal));
   };
 
-  /** Journals a provider call whose cost could not be priced and was charged in full. */
+  /** Journals a provider call whose cost could not be priced and was charged an estimate. */
   const recordUnpricedCost = async (
     result: WorkerRuntimeProviderResult,
     phase: "plan" | "evaluate",
@@ -538,7 +538,7 @@ export async function runWorkerSupervisor(
     if (result.usage.costUnknown !== true) return;
     await emit(
       "worker.provider.cost_unpriced",
-      "Worker provider call could not be priced; its full reservation was charged.",
+      "Worker provider call could not be priced; a conservative estimate was charged.",
       {
         ...(result.providerCallId ? { providerCallId: result.providerCallId } : {}),
         phase,
@@ -1098,13 +1098,20 @@ async function callProvider(
     }
     throw new WorkerProviderInvocationError(phase, request.providerCallId, error);
   }
-  // An unpriced call (costUnknown) fails closed: it is settled and charged at
-  // the full worst-case reservation so an unpriced model cannot bypass the
-  // per-run or rolling cost budgets.
+  // An unpriced call (costUnknown) is charged its provider's conservative
+  // estimate (token counts at the provider's dearest table rates), capped at
+  // this call's reservation, so one unpriced call neither runs free nor books
+  // the run's whole remaining budget as phantom spend. An adapter that flags
+  // costUnknown without any usable estimate still fails closed at the full
+  // reservation.
   if (result.usage.costUnknown === true) {
     result = {
       ...result,
-      usage: { ...result.usage, costUsd: reservableAmount, costUnknown: true },
+      usage: {
+        ...result.usage,
+        costUsd: unpricedChargeUsd(result.usage, reservableAmount),
+        costUnknown: true,
+      },
     };
   }
   await ports.budgets.settle({
@@ -1123,6 +1130,23 @@ async function callProvider(
     throw new WorkerProviderPhaseError(phase, result);
   }
   return result;
+}
+
+/**
+ * The amount an unpriced provider call is charged: the provider's estimate,
+ * capped at the reservation. A missing estimate (non-finite, negative, or zero
+ * for a call that consumed tokens) is charged the full reservation.
+ */
+function unpricedChargeUsd(
+  usage: WorkerRuntimeProviderResult["usage"],
+  reservableAmount: number,
+): number {
+  const estimate = usage.costUsd;
+  const consumedTokens = usage.promptTokens + usage.completionTokens > 0;
+  if (!Number.isFinite(estimate) || estimate < 0 || (estimate === 0 && consumedTokens)) {
+    return reservableAmount;
+  }
+  return Math.min(estimate, reservableAmount);
 }
 
 function providerRequest(
