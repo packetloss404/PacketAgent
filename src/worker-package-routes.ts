@@ -127,13 +127,17 @@ export function createWorkerPackageRoutes(
             signingKeySchemaVersion: PACKET_PRODUCT_SIGNING_KEY_SCHEMA_VERSION,
             scope: "workspace",
             keyidBinding:
-              "integrity.dsseEnvelope.signatures[].keyid must equal the keyid of an active Ed25519 public key registered in this workspace",
+              "integrity.dsseEnvelope.signatures[].keyid must equal the keyid of an active Ed25519 public key registered in this workspace for the calling credential's product family (PacketBench and PacketADE are one family); keys of other products never verify",
             registration:
               "node --import tsx src/db/cli.ts packet-product-signing-key add --workspace <id> --keyid <id> --public-key-file <spki.pem>",
           },
           activeKeys: (data.packetProductSigningKeys ?? [])
             .filter(
-              (record) => record.workspaceId === context.workspaceId && record.status === "active",
+              (record) =>
+                record.workspaceId === context.workspaceId &&
+                record.status === "active" &&
+                // Only keys that can verify this caller's packages are listed.
+                isSamePacketProductFamily(record.product, context.product),
             )
             .sort((left, right) => left.keyid.localeCompare(right.keyid))
             .map((record) => ({
