@@ -95,6 +95,35 @@ test("an unparseable store file is moved aside and startup is refused, never res
   assert.equal(existsSync(DATA_FILE), false, "no seeded store (with demo logins) may be written");
 });
 
+test("a restart after a refused corrupt store keeps refusing instead of seeding", () => {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(DATA_FILE, "{not json");
+
+  withEnv({ PACKETAGENT_RESEED_ON_CORRUPT: undefined, NODE_ENV: undefined }, () => {
+    assert.throws(() => store.loadStore(), { name: "CorruptJsonStoreError" });
+    // A supervisor restart: the store file is now missing only because the
+    // corrupt one was moved aside, so this must not look like a first run.
+    store.clearStoreCache();
+    forgetJsonStoreFileContent();
+    assert.throws(() => store.loadStore(), { name: "CorruptJsonStoreError" });
+  });
+  assert.equal(existsSync(DATA_FILE), false, "no demo store may be seeded on the restart");
+
+  withEnv({ PACKETAGENT_RESEED_ON_CORRUPT: "true", NODE_ENV: undefined }, () => {
+    store.clearStoreCache();
+    forgetJsonStoreFileContent();
+    assert.ok(store.loadStore().users.length > 0, "the explicit opt-in may seed");
+  });
+});
+
+test("a store file with a UTF-8 byte-order mark loads", () => {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(DATA_FILE, "\uFEFF" + JSON.stringify({ users: [] }));
+  const data = store.loadStore();
+  assert.ok(Array.isArray(data.users));
+  assert.equal(corruptFiles().length, 0);
+});
+
 test("a store that parses but fails normalization is also refused", () => {
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(DATA_FILE, "null");

@@ -1,4 +1,5 @@
-import { readFileSync, renameSync } from "node:fs";
+import { readFileSync, readdirSync, renameSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { loadStoreFromBackend } from "../runtime.js";
 import {
   DATA_FILE,
@@ -66,12 +67,38 @@ function reseedOnCorruptAllowed(): boolean {
  * with a public password, so it must never silently replace a damaged store.
  * Outside production, `PACKETAGENT_RESEED_ON_CORRUPT=true` opts into seeding.
  */
+/** Files an earlier start left as `<store>.corrupt-<timestamp>`, oldest first. */
+function preservedCorruptStoreFiles(): string[] {
+  const directory = dirname(DATA_FILE);
+  const prefix = `${basename(DATA_FILE)}.corrupt-`;
+  try {
+    return readdirSync(directory)
+      .filter((name) => name.startsWith(prefix))
+      .sort()
+      .map((name) => join(directory, name));
+  } catch {
+    return [];
+  }
+}
+
 export function loadJsonStoreFile(): PacketAgentData {
   let text: string;
   try {
-    text = readFileSync(DATA_FILE, "utf8");
+    // Strip a UTF-8 byte-order mark (editors such as Windows Notepad add one).
+    text = readFileSync(DATA_FILE, "utf8").replace(/^\uFEFF/, "");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // A missing file is a first run, unless an earlier start moved a corrupt
+    // store aside: then the file is missing only because of that, and seeding
+    // would bring up the demo accounts on the next restart.
+    const preserved = preservedCorruptStoreFiles();
+    if (preserved.length > 0 && !reseedOnCorruptAllowed()) {
+      throw new CorruptJsonStoreError(
+        DATA_FILE,
+        preserved[preserved.length - 1],
+        "an earlier start moved the unreadable store aside",
+      );
+    }
     const seeded = seedStore();
     persistJsonStore(seeded);
     return seeded;
