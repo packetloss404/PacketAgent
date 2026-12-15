@@ -86,8 +86,9 @@ export function lookupModelPrice(
 /**
  * The most expensive input and output rates across one or more of a provider's
  * own price tables (each rate maximized independently). Used to estimate an
- * unpriced model's cost conservatively instead of treating it as free or as
- * the caller's whole remaining budget. Returns `{ input: 0, output: 0 }` only
+ * unpriced model's cost for reporting (usage ledgers, dashboards). It is NOT a
+ * budget bound: an off-table model can cost far more, so the Worker supervisor
+ * charges an unpriced call its full reservation instead. Returns `{ input: 0, output: 0 }` only
  * when every table is empty.
  */
 export function conservativePrice(...tables: readonly ModelPriceTable[]): ModelPrice {
@@ -104,9 +105,10 @@ export function conservativePrice(...tables: readonly ModelPriceTable[]): ModelP
 
 /**
  * Prices plain prompt/completion usage. When no model resolves, the call is
- * still marked costUnknown, but costUsd is a conservative estimate at the
- * table's most expensive input and output rates (see conservativePrice) so
- * budget enforcement charges a bounded upper estimate rather than zero.
+ * still marked costUnknown, and costUsd is an estimate at the table's most
+ * expensive input and output rates (see conservativePrice) so reports do not
+ * show the call as free. Budget enforcement ignores this estimate and fails
+ * closed on costUnknown.
  */
 export function priceTokenUsage(
   table: ModelPriceTable,

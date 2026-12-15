@@ -1110,12 +1110,11 @@ async function callProvider(
     }
     throw new WorkerProviderInvocationError(phase, request.providerCallId, error);
   }
-  // An unpriced call (costUnknown) is charged its provider's conservative
-  // estimate (token counts at the provider's dearest table rates), capped at
-  // this call's reservation, so one unpriced call neither runs free nor books
-  // the run's whole remaining budget as phantom spend. An adapter that flags
-  // costUnknown without any usable estimate still fails closed at the full
-  // reservation.
+  // An unpriced call (costUnknown) fails closed: it is charged this call's
+  // full reservation. A provider's own estimate is not trusted for budgets,
+  // because open catalogues (OpenRouter, OpenAI-compatible endpoints) route to
+  // models far dearer than any rate in a static table, so an estimate could let
+  // a run overspend its cap many times over. Price the model to budget it.
   if (result.usage.costUnknown === true) {
     result = {
       ...result,
@@ -1145,20 +1144,15 @@ async function callProvider(
 }
 
 /**
- * The amount an unpriced provider call is charged: the provider's estimate,
- * capped at the reservation. A missing estimate (non-finite, negative, or zero
- * for a call that consumed tokens) is charged the full reservation.
+ * The amount an unpriced provider call is charged for budget purposes: always
+ * the full reservation (fail closed). See callProvider for why the provider's
+ * estimate is not used.
  */
 function unpricedChargeUsd(
-  usage: WorkerRuntimeProviderResult["usage"],
+  _usage: WorkerRuntimeProviderResult["usage"],
   reservableAmount: number,
 ): number {
-  const estimate = usage.costUsd;
-  const consumedTokens = usage.promptTokens + usage.completionTokens > 0;
-  if (!Number.isFinite(estimate) || estimate < 0 || (estimate === 0 && consumedTokens)) {
-    return reservableAmount;
-  }
-  return Math.min(estimate, reservableAmount);
+  return reservableAmount;
 }
 
 function providerRequest(
