@@ -10,7 +10,11 @@ import type {
   WorkspaceRecord,
 } from "../../packetagent-store.js";
 import { projectLegacyAgentToWorker, projectLegacyWorkflowToWorker } from "../projections.js";
-import { assertValidWorkerDefinition, assertValidWorkerVersion } from "../validation.js";
+import {
+  assertValidWorkerDefinition,
+  assertValidWorkerVersion,
+  validateWorkerVersionContentAdmission,
+} from "../validation.js";
 import { TEST_LATER, TEST_NOW } from "./fixtures.js";
 
 function makeAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
@@ -98,7 +102,17 @@ test("legacy webhook Agent without a token projects a disabled trigger", () => {
   assert.equal(trigger.kind, "webhook");
   if (trigger.kind !== "webhook") return;
   assert.equal(trigger.enabled, false);
+  assert.equal(trigger.webhookRef, "legacy-agent:agent-1:disabled");
   assert.ok(projection.warnings.some((entry) => entry.code === "projection.missing_webhook_token"));
+  // Materialization runs admission; the disabled placeholder must pass it.
+  assert.deepEqual(validateWorkerVersionContentAdmission(projection.version.content), []);
+  // So must the token-derived reference of an enabled projection.
+  assert.deepEqual(
+    validateWorkerVersionContentAdmission(
+      projectLegacyAgentToWorker(makeAgent({ triggerKind: "webhook" })).version.content,
+    ),
+    [],
+  );
 });
 
 test("legacy email Agent maps to an email-adapted webhook trigger", () => {

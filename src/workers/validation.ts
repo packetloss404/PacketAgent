@@ -1490,23 +1490,36 @@ function assertValidation<T>(
  */
 export const WORKER_MAX_TIMER_MS = 2_147_483_647;
 
-/** Minimum unguessable tail for a new public Worker webhook reference. */
+/**
+ * Minimum length of the tail of a new public Worker webhook reference. This is
+ * a length floor only: admission cannot measure entropy, so authors must use a
+ * randomly generated value (a guessable 24-character string passes this rule).
+ */
 export const WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS = 24;
 const WORKER_WEBHOOK_REF_PATTERN = new RegExp(
   `^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,31}:)?[A-Za-z0-9_-]{${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS},128}$`,
 );
-const LEGACY_AGENT_WEBHOOK_REF_PATTERN = /^legacy-agent:.+:(?:[0-9a-f]{32}|disabled)$/;
+/** Reserved prefix of references projected from legacy Agents. */
+export const LEGACY_AGENT_WEBHOOK_REF_PREFIX = "legacy-agent:";
+/** Exact projection format: `legacy-agent:<agent id>:<32 lowercase hex>`. */
+const LEGACY_AGENT_WEBHOOK_REF_PATTERN = /^legacy-agent:.+:[0-9a-f]{32}$/;
+/** Placeholder projected for a legacy Agent with no webhook token. */
+const LEGACY_AGENT_DISABLED_WEBHOOK_REF_PATTERN = /^legacy-agent:.+:disabled$/;
 
 /**
  * Whether a webhook reference is acceptable for newly authored content. The
  * reference is the only credential on the public webhook route, so it must
- * carry an unguessable tail. Projected legacy Agent references are exempt:
- * they are derived from the Agent's secret token and re-verified on delivery.
+ * have a long tail. The `legacy-agent:` prefix is reserved for projected
+ * legacy Agent references: only the exact projection format (derived from the
+ * Agent's secret token and re-verified on delivery) is accepted, and the
+ * `legacy-agent:<id>:disabled` placeholder only on a disabled trigger.
  */
-export function isAdmissibleWorkerWebhookRef(webhookRef: string): boolean {
-  return (
-    WORKER_WEBHOOK_REF_PATTERN.test(webhookRef) || LEGACY_AGENT_WEBHOOK_REF_PATTERN.test(webhookRef)
-  );
+export function isAdmissibleWorkerWebhookRef(webhookRef: string, enabled = true): boolean {
+  if (webhookRef.startsWith(LEGACY_AGENT_WEBHOOK_REF_PREFIX)) {
+    if (LEGACY_AGENT_WEBHOOK_REF_PATTERN.test(webhookRef)) return true;
+    return !enabled && LEGACY_AGENT_DISABLED_WEBHOOK_REF_PATTERN.test(webhookRef);
+  }
+  return WORKER_WEBHOOK_REF_PATTERN.test(webhookRef);
 }
 
 /**
@@ -1539,12 +1552,14 @@ export function validateWorkerVersionContentAdmission(
   }
   (content.triggers ?? []).forEach((trigger, index) => {
     if (trigger.kind !== "webhook") return;
-    if (!isAdmissibleWorkerWebhookRef(trigger.webhookRef)) {
+    if (!isAdmissibleWorkerWebhookRef(trigger.webhookRef, trigger.enabled)) {
       issue(
         issues,
         `${path}.triggers[${index}].webhookRef`,
         "trigger.webhook_ref_entropy",
-        `must be an optional "prefix:" followed by at least ${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS} characters of [A-Za-z0-9_-]`,
+        trigger.webhookRef.startsWith(LEGACY_AGENT_WEBHOOK_REF_PREFIX)
+          ? `"${LEGACY_AGENT_WEBHOOK_REF_PREFIX}" is reserved for projected legacy Agent references`
+          : `must be an optional "prefix:" followed by at least ${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS} characters of [A-Za-z0-9_-]; use a randomly generated value`,
       );
     }
   });
