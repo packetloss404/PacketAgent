@@ -184,6 +184,10 @@ export async function runWorkerSupervisor(
   let state = initialWorkerSupervisorState(context.run.budgetUsage, limits);
   let lease = input.lease;
   let rollingBudgetDeferrals = 0;
+  // Scope and phase of the last journaled deferral in the current contiguous
+  // deferral period, so retries do not each append an event (a full store
+  // write in JSON mode).
+  let journaledDeferral: string | undefined;
   let runRevision = context.run.revision;
   let checkpointSequence = context.checkpoint?.sequence ?? -1;
   const monotonicStartedAt = ports.clock.monotonicMs();
@@ -510,6 +514,8 @@ export async function runWorkerSupervisor(
   /**
    * Waits out a rolling-budget deferral without consuming the failure budget.
    * The elapsed-time bound still caps how long a run can keep deferring.
+   * `worker.budget.deferred` is journaled once per contiguous deferral period,
+   * and again only if the limiting scope (or phase) changes.
    */
   const deferForRollingBudget = async (
     error: WorkerRollingBudgetDeferredError,
@@ -520,12 +526,16 @@ export async function runWorkerSupervisor(
       ROLLING_BUDGET_DEFERRAL_MIN_MS,
       retryBackoffMs(retry, rollingBudgetDeferrals),
     );
-    await emit("worker.budget.deferred", "Worker provider call deferred by the rolling budget.", {
-      phase,
-      scope: error.scope,
-      deferrals: rollingBudgetDeferrals,
-      backoffMs,
-    });
+    const deferral = `${phase}:${error.scope}`;
+    if (journaledDeferral !== deferral) {
+      journaledDeferral = deferral;
+      await emit("worker.budget.deferred", "Worker provider call deferred by the rolling budget.", {
+        phase,
+        scope: error.scope,
+        deferrals: rollingBudgetDeferrals,
+        backoffMs,
+      });
+    }
     if (state.terminal) return;
     await awaitBounded((operationSignal) => ports.clock.sleep(backoffMs, operationSignal));
   };
@@ -602,6 +612,7 @@ export async function runWorkerSupervisor(
             state.cursor.iteration,
           );
           rollingBudgetDeferrals = 0;
+          journaledDeferral = undefined;
           await recordUnpricedCost(result, "plan");
           if (state.terminal) continue;
           state = reduceWorkerSupervisor(state, {
@@ -854,6 +865,7 @@ export async function runWorkerSupervisor(
             awaitBounded,
           );
           rollingBudgetDeferrals = 0;
+          journaledDeferral = undefined;
           await recordUnpricedCost(result, "evaluate");
           if (state.terminal) continue;
           // Parse before applying the cost bound: the call is already paid for,

@@ -1282,7 +1282,64 @@ test("a rolling denial caused only by outstanding reservations defers instead of
   assert.equal(result.run.status, "completed");
   assert.equal(denials, 2);
   assert.equal(result.run.budgetUsage.consecutiveFailures, 0);
-  assert.equal(harness.events.filter((event) => event.type === "worker.budget.deferred").length, 2);
+  // One contiguous deferral period journals one event, not one per retry.
+  assert.equal(harness.events.filter((event) => event.type === "worker.budget.deferred").length, 1);
+});
+
+test("deferral events are journaled per deferral period and on a scope change", async () => {
+  const permissive = createPermissiveWorkerBudgetPort();
+  // Reserve calls 1-5 (plan) are denied: workspace x3, then deployment x2.
+  // Call 6 (plan) succeeds, call 7 (evaluate) is denied again, call 8 succeeds.
+  const plan: readonly ("workspace_limit" | "deployment_limit" | null)[] = [
+    "workspace_limit",
+    "workspace_limit",
+    "workspace_limit",
+    "deployment_limit",
+    "deployment_limit",
+    null,
+    "workspace_limit",
+  ];
+  let calls = 0;
+  const harness = runtimeHarness({
+    clock: createVirtualWorkerClock(),
+    budgets: { ...DEFAULT_BUDGETS, maxElapsedMs: 600_000 },
+    rollingBudgets: {
+      ...permissive,
+      async reserve(input) {
+        const code = plan[calls];
+        calls += 1;
+        if (code) {
+          const scope =
+            code === "workspace_limit" ? input.policy.workspace : input.policy.deployment;
+          return {
+            allowed: false,
+            code,
+            kind: input.kind,
+            requestedAmount: input.amount,
+            reservedAndSettledAmount: scope.maxProviderCostUsd,
+            settledAmount: 0,
+            limit: scope.maxProviderCostUsd,
+          } as Awaited<ReturnType<WorkerRollingBudgetPort["reserve"]>>;
+        }
+        return await permissive.reserve(input);
+      },
+    },
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "completed");
+  assert.equal(calls, 8);
+  assert.deepEqual(
+    harness.events
+      .filter((event) => event.type === "worker.budget.deferred")
+      .map((event) => [event.data?.phase, event.data?.scope, event.data?.deferrals]),
+    [
+      ["plan", "workspace", 1],
+      ["plan", "deployment", 4],
+      ["evaluate", "workspace", 1],
+    ],
+  );
 });
 
 test("a transient store error outside a phase escapes for a checkpointed retry", async () => {
