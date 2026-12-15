@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { DatabaseSync } from "node:sqlite";
 import { openStoreDatabase } from "../sqlite-db.js";
-import { loadSqliteStore, mutateSqliteStore } from "./sqlite.js";
+import { loadSqliteStore, mutateSqliteStore, mutateSqliteStoreAsync } from "./sqlite.js";
 
 // Persisting the store used to delete and re-insert every row of every table on
 // each mutation, so one write cost as much as the whole dataset. These tests pin
@@ -234,6 +234,38 @@ test("loading app_records keeps row order and merges map collections", () => {
     assert.deepEqual(agentIds, [...agentIds].sort());
     assert.deepEqual(Object.keys(loaded.activationFacts).sort(), ["ws-a", "ws-b"]);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an async sqlite mutator still commits but warns once about the held write lock", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "packetagent-async-mutator-"));
+  const dbPath = join(dir, "packetagent.sqlite");
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error) => {
+    if ((warning as Error & { code?: string }).code === "PACKETAGENT_ASYNC_SQLITE_MUTATOR") {
+      warnings.push(warning);
+    }
+  };
+  process.on("warning", onWarning);
+  try {
+    await mutateSqliteStoreAsync(dbPath, (data) => {
+      data.jobs.push(jobRecord("sync-job") as never);
+    });
+    for (const id of ["async-job-1", "async-job-2"]) {
+      await mutateSqliteStoreAsync(dbPath, async (data) => {
+        await Promise.resolve();
+        data.jobs.push(jobRecord(id) as never);
+      });
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(warnings.length, 1);
+    assert.equal(
+      withDatabase(dbPath, (db) => countJobs(db, "async-job-")),
+      2,
+    );
+  } finally {
+    process.off("warning", onWarning);
     rmSync(dir, { recursive: true, force: true });
   }
 });

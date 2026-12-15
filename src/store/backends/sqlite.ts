@@ -195,7 +195,13 @@ export async function mutateSqliteStoreAsync<T>(
       const loaded = loadSqliteStoreForMutation(db);
       const data = loaded?.data ?? seedStore();
       const pending = mutator(data);
-      const result = pending instanceof Promise || isPromiseLike(pending) ? await pending : pending;
+      let result: T;
+      if (pending instanceof Promise || isPromiseLike(pending)) {
+        warnAsyncSqliteMutator();
+        result = await pending;
+      } else {
+        result = pending;
+      }
       persistSqliteStoreRows(db, data, loaded?.snapshot);
       db.exec("commit");
       setCachedStore(data, backendKey);
@@ -212,6 +218,23 @@ export async function mutateSqliteStoreAsync<T>(
       flushPendingDualWrites();
     }
   }
+}
+
+let warnedAsyncSqliteMutator = false;
+
+/**
+ * An awaited mutator keeps `begin immediate` open across the await, so every
+ * other connection (the scheduler, request handlers in this process using a
+ * fresh connection) blocks the event loop in busy_timeout until it finishes.
+ * Callers still work, but should do I/O before or after the mutation instead.
+ */
+function warnAsyncSqliteMutator(): void {
+  if (warnedAsyncSqliteMutator) return;
+  warnedAsyncSqliteMutator = true;
+  process.emitWarning(
+    "A SQLite store mutator returned a promise; the write transaction stays open across the await. Move I/O outside mutateStoreAsync.",
+    { code: "PACKETAGENT_ASYNC_SQLITE_MUTATOR" },
+  );
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
