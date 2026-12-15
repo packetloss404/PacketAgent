@@ -209,8 +209,7 @@ export function sqliteActivitiesRepository(
       const db = openSqliteDatabase(dbPath);
       try {
         const row = db.prepare("select count(*) as count from activities").get() as
-          | { count: number }
-          | undefined;
+          { count: number } | undefined;
         return row?.count ?? 0;
       } finally {
         db.close();

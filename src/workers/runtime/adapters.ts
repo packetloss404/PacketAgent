@@ -481,10 +481,7 @@ function describeToolEffect(
   input: JsonObject,
 ): {
   classification:
-    | "read_only"
-    | "idempotent_mutation"
-    | "reconcilable_mutation"
-    | "non_replayable_mutation";
+    "read_only" | "idempotent_mutation" | "reconcilable_mutation" | "non_replayable_mutation";
   operation: string;
   billableAction?: boolean;
 } {

@@ -1,28 +1,12 @@
 export type BuilderPromptTurnRole = "user" | "assistant" | "system";
 export type BuilderPromptTurnKind =
-  | "prompt"
-  | "clarification"
-  | "regenerate"
-  | "refine"
-  | "decision"
-  | "status";
+  "prompt" | "clarification" | "regenerate" | "refine" | "decision" | "status";
 export type BuilderDecisionStatus = "pending" | "accepted" | "rejected";
 export type BuilderClarifyQuestionStatus = "open" | "answered" | "dismissed";
 export type BuilderRegenerateScope =
-  | "full_plan"
-  | "agent"
-  | "app"
-  | "page"
-  | "data_model"
-  | "workflow"
-  | "acceptance_checks";
+  "full_plan" | "agent" | "app" | "page" | "data_model" | "workflow" | "acceptance_checks";
 export type BuilderCandidateStatus =
-  | "none"
-  | "drafting"
-  | "needs_clarification"
-  | "ready"
-  | "applied"
-  | "failed";
+  "none" | "drafting" | "needs_clarification" | "ready" | "applied" | "failed";
 export type BuilderNextActionKind =
   | "collect_prompt"
   | "answer_clarifications"

@@ -13,11 +13,7 @@ import type { LLMProvider, ProviderName } from "../providers/types.js";
 export type AgentBuilderCredentialSource = "environment" | "workspace_vault" | "local" | "none";
 export type AgentBuilderCredentialStatus = "ready" | "not_required" | "missing";
 export type AgentBuilderCapabilityStatus =
-  | "ready"
-  | "conditional"
-  | "best_effort"
-  | "missing"
-  | "not_required";
+  "ready" | "conditional" | "best_effort" | "missing" | "not_required";
 
 export interface AgentBuilderProviderContext {
   readonly preset: ModelRoutingPresetId;

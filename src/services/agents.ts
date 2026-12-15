@@ -316,14 +316,7 @@ export interface AgentBuilderDraftDependencies {
 }
 
 export type AgentRunTraceSpanKind =
-  | "run"
-  | "input"
-  | "step"
-  | "tool"
-  | "log"
-  | "output"
-  | "error"
-  | string;
+  "run" | "input" | "step" | "tool" | "log" | "output" | "error" | string;
 export type AgentRunTraceSpanStatus = StoredAgentRunTraceSpan["status"] | "unknown" | string;
 
 export interface AgentRunTraceSpan {
@@ -1167,8 +1160,7 @@ export type RunAgentToolApprovalPayload = Partial<ToolCapabilityApprovalInput> &
 };
 
 export type RunAgentResult =
-  | { run: ReturnType<typeof decorateRun> }
-  | { approval: ToolCapabilityApprovalRequest };
+  { run: ReturnType<typeof decorateRun> } | { approval: ToolCapabilityApprovalRequest };
 
 export async function runAgent(
   context: AuthenticatedContext,
@@ -2049,13 +2041,11 @@ function applyAgentIntegrationPlaybookSteps(
   metadata: Phase71IntegrationMetadata,
 ): AgentPlaybookStep[] {
   if (metadata.requested.length === 0) return playbook;
-  const integrationSteps = metadata.requested.map(
-    (integration): AgentPlaybookStep => ({
-      id: `integration-${integration.id}`,
-      title: `Prepare ${integration.label}`,
-      instruction: `${integration.flows.join(" ")} Required setup references: ${integration.envVars.join(", ")}.`,
-    }),
-  );
+  const integrationSteps = metadata.requested.map((integration): AgentPlaybookStep => ({
+    id: `integration-${integration.id}`,
+    title: `Prepare ${integration.label}`,
+    instruction: `${integration.flows.join(" ")} Required setup references: ${integration.envVars.join(", ")}.`,
+  }));
   return [playbook[0], ...integrationSteps, ...playbook.slice(1)].filter(Boolean);
 }
 
@@ -2066,13 +2056,11 @@ function applyAgentIntegrationDraftPlan(
   if (metadata.requested.length === 0) return plan;
   return [
     ...plan,
-    ...metadata.requested.map(
-      (integration): AgentDraftPlanItem => ({
-        title: `Configure ${integration.label}`,
-        detail: `${integration.setupGuidance.join(" ")} Generated flow: ${integration.flows[0]}`,
-        status: "todo",
-      }),
-    ),
+    ...metadata.requested.map((integration): AgentDraftPlanItem => ({
+      title: `Configure ${integration.label}`,
+      detail: `${integration.setupGuidance.join(" ")} Generated flow: ${integration.flows[0]}`,
+      status: "todo",
+    })),
   ];
 }
 

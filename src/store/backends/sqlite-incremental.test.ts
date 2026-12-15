@@ -35,8 +35,7 @@ function installWriteCounters(db: DatabaseSync, table: string, counterTable: str
 
 function readCount(db: DatabaseSync, counterTable: string): number {
   const row = db.prepare(`select count from ${counterTable} where id = 1`).get() as
-    | { count: number }
-    | undefined;
+    { count: number } | undefined;
   return row?.count ?? 0;
 }
 

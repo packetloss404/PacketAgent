@@ -186,13 +186,7 @@ export interface BuilderModelPreset {
 }
 
 export type BuilderProviderName =
-  | "anthropic"
-  | "openai"
-  | "minimax"
-  | "ollama"
-  | "gemini"
-  | "openrouter"
-  | "stub";
+  "anthropic" | "openai" | "minimax" | "ollama" | "gemini" | "openrouter" | "stub";
 
 export interface BuilderProviderResolution {
   provider: BuilderProviderName;
@@ -215,10 +209,7 @@ export interface BuilderProviderStatusPayload {
       toolUse: "native" | "conditional" | "deterministic";
       structuredOutput: "native" | "conditional" | "none";
       structuredOutputTransport:
-        | "response_format"
-        | "output_config"
-        | "vllm_structured_outputs"
-        | "none";
+        "response_format" | "output_config" | "vllm_structured_outputs" | "none";
       vaultKey: boolean;
       liveModelDiscovery: boolean;
     };
@@ -277,11 +268,7 @@ export type IntegrationMarketplaceKind =
   | "custom_api";
 
 export type IntegrationSetupActionKind =
-  | "api_key"
-  | "provider"
-  | "env_url"
-  | "env_secret"
-  | "webhook";
+  "api_key" | "provider" | "env_url" | "env_secret" | "webhook";
 
 export interface IntegrationSetupAction {
   kind: IntegrationSetupActionKind;
@@ -658,10 +645,7 @@ export interface AgentBuilderDraft {
     | {
         source: "heuristic";
         fallbackReason:
-          | "provider_unavailable"
-          | "provider_error"
-          | "incomplete_output"
-          | "invalid_output";
+          "provider_unavailable" | "provider_error" | "incomplete_output" | "invalid_output";
       };
   agent: SaveAgentInput & {
     description?: string;
@@ -989,10 +973,7 @@ export type AppBuilderIterationTargetKind =
 export type AppBuilderIterationDiffStatus = "generated" | "pending" | "applied" | "blocked";
 export type AppBuilderIterationFileChangeType = "added" | "modified" | "deleted" | "renamed";
 export type AppBuilderIterationToolReadinessStatus =
-  | "not_requested"
-  | "ready"
-  | "needs_setup"
-  | "blocked";
+  "not_requested" | "ready" | "needs_setup" | "blocked";
 
 export interface AppBuilderIterationTarget {
   id: string;
@@ -1181,12 +1162,7 @@ export interface AppBuilderFixPromptResult {
 
 export type AppPublishVisibility = "private" | "public";
 export type AppBuilderPublishStatus =
-  | "not_started"
-  | "ready"
-  | "publishing"
-  | "published"
-  | "failed"
-  | "rolled_back";
+  "not_started" | "ready" | "publishing" | "published" | "failed" | "rolled_back";
 
 export interface AppPublishEnvChecklistItem {
   name: string;
@@ -1198,13 +1174,7 @@ export interface AppPublishEnvChecklistItem {
 }
 
 export type AppPublishIntegrationCategory =
-  | "provider_keys"
-  | "webhook"
-  | "email"
-  | "payment"
-  | "database"
-  | "browser"
-  | "github";
+  "provider_keys" | "webhook" | "email" | "payment" | "database" | "browser" | "github";
 export type AppPublishIntegrationStatus = "not_required" | "ready" | "warning" | "blocked";
 export type AppPublishIntegrationReadinessStatus = "ready" | "warnings" | "blocked";
 
@@ -1933,12 +1903,7 @@ export interface PublicDashboardPayload {
 }
 
 export type ApiKeyProviderName =
-  | "anthropic"
-  | "openai"
-  | "openrouter"
-  | "minimax"
-  | "ollama"
-  | "gemini";
+  "anthropic" | "openai" | "openrouter" | "minimax" | "ollama" | "gemini";
 
 export interface MaskedApiKey {
   id: string;
@@ -2031,12 +1996,7 @@ export interface RunDiagnostic {
 
 export type SandboxDriver = "docker" | "native";
 export type SandboxExecStatus =
-  | "queued"
-  | "running"
-  | "success"
-  | "failed"
-  | "timeout"
-  | "canceled";
+  "queued" | "running" | "success" | "failed" | "timeout" | "canceled";
 
 export interface SandboxRuntimeInfo {
   id: string;

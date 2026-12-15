@@ -12,29 +12,14 @@ export interface WorkerActorReference {
   readonly id: string;
   readonly displayName?: string;
   readonly product?:
-    | "PacketBench"
-    | "PacketADE"
-    | "PacketAgent"
-    | "PacketChat"
-    | "PacketCode"
-    | "PacketPhone";
+    "PacketBench" | "PacketADE" | "PacketAgent" | "PacketChat" | "PacketCode" | "PacketPhone";
 }
 
 export type WorkerSourceProduct =
-  | "PacketBench"
-  | "PacketADE"
-  | "PacketAgent"
-  | "PacketChat"
-  | "PacketCode"
-  | "PacketPhone";
+  "PacketBench" | "PacketADE" | "PacketAgent" | "PacketChat" | "PacketCode" | "PacketPhone";
 
 export type WorkerSourceKind =
-  | "native"
-  | "packetbench"
-  | "packetade"
-  | "packetchat"
-  | "legacy_agent"
-  | "legacy_workflow";
+  "native" | "packetbench" | "packetade" | "packetchat" | "legacy_agent" | "legacy_workflow";
 
 export interface WorkerSourceProvenance {
   readonly product: WorkerSourceProduct;
@@ -384,12 +369,7 @@ export interface WorkerRun {
 }
 
 export type WorkerSupervisorPhase =
-  | "plan"
-  | "act"
-  | "evaluate"
-  | "checkpoint"
-  | "decide"
-  | "attention";
+  "plan" | "act" | "evaluate" | "checkpoint" | "decide" | "attention";
 
 export interface WorkerCheckpointCursor {
   readonly phase: WorkerSupervisorPhase;

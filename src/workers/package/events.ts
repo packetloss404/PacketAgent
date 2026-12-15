@@ -42,11 +42,7 @@ const MAX_PAGE_LIMIT = 200;
 const MAX_CURSOR_LENGTH = 4_096;
 
 export type PacketProductEventErrorCode =
-  | "invalid_cursor"
-  | "cursor_expired"
-  | "precondition_failed"
-  | "not_found"
-  | "invalid_input";
+  "invalid_cursor" | "cursor_expired" | "precondition_failed" | "not_found" | "invalid_input";
 
 export class PacketProductEventError extends Error {
   constructor(

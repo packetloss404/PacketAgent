@@ -57,11 +57,7 @@ const MAX_SUMMARY_LENGTH = 1_000;
 const CLOCK_SKEW_SECONDS = 60;
 
 export type PacketPhoneControlAction =
-  | "approve_once"
-  | "reject_attention"
-  | "pause_run"
-  | "stop_run"
-  | "revoke_deployment";
+  "approve_once" | "reject_attention" | "pause_run" | "stop_run" | "revoke_deployment";
 
 export interface PacketPhoneRouteConfig {
   readonly schemaVersion: typeof PACKETPHONE_ROUTE_SCHEMA_VERSION;

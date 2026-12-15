@@ -126,8 +126,7 @@ export class GeneratedAppSqliteRuntime {
     }
 
     const row = this.db.prepare(`SELECT COUNT(*) AS count FROM ${RECORDS_TABLE}`).get() as
-      | { count: number }
-      | undefined;
+      { count: number } | undefined;
     if ((row?.count ?? 0) === 0) this.seedInitialData();
   }
 
@@ -276,8 +275,7 @@ export class GeneratedAppSqliteRuntime {
 
   private getVersion(key: string): string | null {
     const row = this.db.prepare(`SELECT value FROM ${VERSION_TABLE} WHERE key = ?`).get(key) as
-      | { value: string }
-      | undefined;
+      { value: string } | undefined;
     return row?.value ?? null;
   }
 

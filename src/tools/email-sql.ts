@@ -775,13 +775,8 @@ function stripSqlComments(sql: string): string {
 
 function scanSql(sql: string, onNormalChar: (char: string, index: number) => void): void {
   let state:
-    | "normal"
-    | "single"
-    | "double"
-    | "backtick"
-    | "bracket"
-    | "line-comment"
-    | "block-comment" = "normal";
+    "normal" | "single" | "double" | "backtick" | "bracket" | "line-comment" | "block-comment" =
+    "normal";
   for (let i = 0; i < sql.length; i += 1) {
     const char = sql[i];
     const next = sql[i + 1];

@@ -181,9 +181,7 @@ test("generateAppDraftViaLLM returns null when no provider key is configured", a
     const emitted: string[] = [];
     const result = await generateAppDraftViaLLM(
       "Build a CRM for sales teams to track leads and deals.",
-      {
-        /* no apiKey override */
-      },
+      {/* no apiKey override */},
       (text) => {
         emitted.push(text);
       },

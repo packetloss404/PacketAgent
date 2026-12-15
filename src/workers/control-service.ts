@@ -43,9 +43,7 @@ const REVOCABLE_DEPLOYMENT_STATUSES: ReadonlySet<WorkerDeployment["status"]> = n
 ]);
 
 export type WorkerControlCommitPhase =
-  | "after_command_insert"
-  | "after_target_update"
-  | "after_event_append";
+  "after_command_insert" | "after_target_update" | "after_event_append";
 
 export interface WorkerControlServiceDependencies {
   readonly mutateStore?: <T>(

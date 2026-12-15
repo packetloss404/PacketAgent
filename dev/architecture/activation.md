@@ -128,16 +128,16 @@ Activation signals come from real workspace activity. The `snapshotForWorkspace(
 
 ### Sources
 
-| Signal                                                                              | Source                                                                                                                  |
+| Signal | Source |
 | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `hasBrief`                                                                          | Workflow brief captured on a workspace.                                                                                 |
-| `hasRequirements`                                                                   | Requirements records authored against the workspace.                                                                    |
-| `hasPlan`, `hasImplementation`                                                      | Implementation plan items and their statuses.                                                                           |
-| `hasTests`, `hasValidationEvidence`, `failedValidationCount`                        | Validation evidence records, partitioned by `failedAt`/status.                                                          |
-| `hasReleaseEvidence`, `releasedAt`                                                  | Release confirmation records on the workspace.                                                                          |
+| `hasBrief` | Workflow brief captured on a workspace. |
+| `hasRequirements` | Requirements records authored against the workspace. |
+| `hasPlan`, `hasImplementation` | Implementation plan items and their statuses. |
+| `hasTests`, `hasValidationEvidence`, `failedValidationCount` | Validation evidence records, partitioned by `failedAt`/status. |
+| `hasReleaseEvidence`, `releasedAt` | Release confirmation records on the workspace. |
 | `blockerCount`, `dependencyBlockerCount`, `openQuestionCount`, `criticalIssueCount` | Workflow concerns: `kind: "blocker"                                                                                     | "open_question"`, with `dependency` / severity flags. |
-| `retryCount`                                                                        | Durable `activationSignals` records with `kind: "retry"` plus `agent.run.retry` activities as a fallback.               |
-| `scopeChangeCount`                                                                  | Durable `activationSignals` records with `kind: "scope_change"` plus `workflow.scope_changed` activities as a fallback. |
+| `retryCount` | Durable `activationSignals` records with `kind: "retry"` plus `agent.run.retry` activities as a fallback. |
+| `scopeChangeCount` | Durable `activationSignals` records with `kind: "scope_change"` plus `workflow.scope_changed` activities as a fallback. |
 
 `buildSignalSnapshotFromProductRecords` in `src/activation/adapters.ts` filters and normalizes those product records into the snapshot. Cancelled/discarded/superseded records are dropped; resolved/closed/answered records do not count toward open blocker or question counts.
 
@@ -148,12 +148,7 @@ Durable retry and scope-change signals live in the `activationSignals` collectio
 ```ts
 export type ActivationSignalKind = "retry" | "scope_change";
 export type ActivationSignalSource =
-  | "activity"
-  | "agent_run"
-  | "workflow"
-  | "seed"
-  | "user_fact"
-  | "system_fact";
+  "activity" | "agent_run" | "workflow" | "seed" | "user_fact" | "system_fact";
 export type ActivationSignalOrigin = "user_entered" | "system_observed";
 
 export interface ActivationSignalRecord {

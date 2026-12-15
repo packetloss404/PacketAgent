@@ -184,13 +184,7 @@ export interface WorkspaceBriefVersionRecord {
 
 export type RequirementPriority = "must" | "should" | "could";
 export type RequirementStatus =
-  | "draft"
-  | "approved"
-  | "changed"
-  | "done"
-  | "proposed"
-  | "accepted"
-  | "deferred";
+  "draft" | "approved" | "changed" | "done" | "proposed" | "accepted" | "deferred";
 
 export interface RequirementRecord {
   id: string;
@@ -246,11 +240,7 @@ export interface WorkflowConcernRecord {
 }
 
 export type ValidationEvidenceType =
-  | "automated_test"
-  | "manual_check"
-  | "demo"
-  | "metric"
-  | "customer_review";
+  "automated_test" | "manual_check" | "demo" | "metric" | "customer_review";
 export type ValidationEvidenceOutcome = "pending" | "passed" | "failed";
 
 export interface ValidationEvidenceRecord {
@@ -291,11 +281,9 @@ export interface ReleaseConfirmationRecord {
 }
 
 export type WorkspaceBriefCollection =
-  | WorkspaceBriefRecord[]
-  | Record<string, WorkspaceBriefRecord>;
+  WorkspaceBriefRecord[] | Record<string, WorkspaceBriefRecord>;
 export type ReleaseConfirmationCollection =
-  | ReleaseConfirmationRecord[]
-  | Record<string, ReleaseConfirmationRecord>;
+  ReleaseConfirmationRecord[] | Record<string, ReleaseConfirmationRecord>;
 
 export interface OnboardingStateRecord {
   workspaceId: string;
@@ -318,12 +306,7 @@ export interface ActivityRecord {
 
 export type ActivationSignalKind = "retry" | "scope_change";
 export type ActivationSignalSource =
-  | "activity"
-  | "agent_run"
-  | "workflow"
-  | "seed"
-  | "user_fact"
-  | "system_fact";
+  "activity" | "agent_run" | "workflow" | "seed" | "user_fact" | "system_fact";
 export type ActivationSignalOrigin = "user_entered" | "system_observed";
 
 export interface ActivationSignalRecord {
@@ -561,11 +544,7 @@ export interface GeneratedAppRuntimeArtifactRecord {
 }
 
 export type GeneratedAppSmokeTranscriptSource =
-  | "approval"
-  | "iteration"
-  | "preview-refresh"
-  | "rollback"
-  | "branch";
+  "approval" | "iteration" | "preview-refresh" | "rollback" | "branch";
 
 export interface GeneratedAppSmokeTranscriptRecord {
   schemaVersion: "packetagent.generated-app-smoke-transcript/v1";
@@ -775,12 +754,7 @@ export interface WorkspaceEnvVarRecord {
 }
 
 export type ApiKeyProvider =
-  | "anthropic"
-  | "openai"
-  | "openrouter"
-  | "minimax"
-  | "ollama"
-  | "gemini";
+  "anthropic" | "openai" | "openrouter" | "minimax" | "ollama" | "gemini";
 
 export interface ApiKeyRecord {
   id: string;

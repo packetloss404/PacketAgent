@@ -21,11 +21,7 @@ const VALID_STATUSES: ReadonlySet<SandboxExecStatus> = new Set([
 
 function errorResponse(c: Context, error: unknown) {
   const status = ((error as Error & { status?: number }).status ?? 500) as
-    | 400
-    | 401
-    | 403
-    | 404
-    | 500;
+    400 | 401 | 403 | 404 | 500;
   return c.json({ error: redactedErrorMessage(error) }, status);
 }
 

@@ -382,8 +382,7 @@ function priceUsage(
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheWrite = usage.cache_creation_input_tokens ?? 0;
   const longPrompt = lookupModelPrice(ANTHROPIC_LONG_PROMPT_PRICING, models) as
-    | (typeof ANTHROPIC_LONG_PROMPT_PRICING)[string]
-    | undefined;
+    (typeof ANTHROPIC_LONG_PROMPT_PRICING)[string] | undefined;
   const pricing =
     basePricing && longPrompt && input + cacheRead + cacheWrite > longPrompt.thresholdTokens
       ? { input: longPrompt.input, output: longPrompt.output }

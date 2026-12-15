@@ -6,10 +6,7 @@ import {
 import { generateAgentDraftFromPrompt, type AgentDraft } from "./packetagent-services";
 
 export type BuilderTemplateBetaCategory =
-  | "sales_crm"
-  | "booking_ops"
-  | "internal_ops"
-  | "customer_success";
+  "sales_crm" | "booking_ops" | "internal_ops" | "customer_success";
 
 export type GeneratedTestCheckKind = "smoke" | "unit" | "access" | "integration";
 

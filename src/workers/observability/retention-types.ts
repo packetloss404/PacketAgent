@@ -20,11 +20,7 @@ export interface WorkerRetentionPolicy {
 }
 
 export type WorkerRetentionCategory =
-  | "metadata"
-  | "summary"
-  | "prompt"
-  | "tool_payload"
-  | "artifact";
+  "metadata" | "summary" | "prompt" | "tool_payload" | "artifact";
 
 export type WorkerRetentionResourceKind =
   | "worker_event"

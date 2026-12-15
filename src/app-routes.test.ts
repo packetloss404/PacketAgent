@@ -2728,8 +2728,7 @@ test("builder app-draft/stream narrates the template fallback path with prose ev
       `expected at least 3 prose events, got ${proseEvents.length}`,
     );
     const draftEvent = events.find((e) => e.type === "draft") as
-      | { type: "draft"; source: string; draft: { app: { name: string } } }
-      | undefined;
+      { type: "draft"; source: string; draft: { app: { name: string } } } | undefined;
     assert.ok(draftEvent, "expected a draft event");
     assert.equal(draftEvent.source, "template");
     const allProseConcat = proseEvents.map((e) => e.text).join("");

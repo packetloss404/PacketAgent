@@ -168,10 +168,7 @@ export function verifyToolCapabilityApproval(
 ): ToolCapabilityApprovalVerification;
 export function verifyToolCapabilityApproval(
   inputOrApproval:
-    | VerifyToolCapabilityApprovalInput
-    | ToolCapabilityApprovalInput
-    | null
-    | undefined,
+    VerifyToolCapabilityApprovalInput | ToolCapabilityApprovalInput | null | undefined,
   context?: ToolCapabilityApprovalVerificationContext,
 ): ToolCapabilityApprovalVerification {
   const input = resolveVerificationInput(inputOrApproval, context);
@@ -279,10 +276,7 @@ function resolveTools(input: {
 
 function resolveVerificationInput(
   inputOrApproval:
-    | VerifyToolCapabilityApprovalInput
-    | ToolCapabilityApprovalInput
-    | null
-    | undefined,
+    VerifyToolCapabilityApprovalInput | ToolCapabilityApprovalInput | null | undefined,
   context?: ToolCapabilityApprovalVerificationContext,
 ): VerifyToolCapabilityApprovalInput | undefined {
   if (context)

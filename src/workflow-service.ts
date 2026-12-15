@@ -1194,8 +1194,7 @@ export async function listValidationEvidenceAsync(
 export function replaceValidationEvidence(
   context: WorkflowContext,
   input:
-    | WorkflowValidationEvidenceInput[]
-    | { validationEvidence?: WorkflowValidationEvidenceInput[] },
+    WorkflowValidationEvidenceInput[] | { validationEvidence?: WorkflowValidationEvidenceInput[] },
 ): ValidationEvidenceRecord[] {
   const timestamp = now();
   const entries = Array.isArray(input) ? input : (input.validationEvidence ?? []);
@@ -1246,8 +1245,7 @@ export function replaceValidationEvidence(
 export async function replaceValidationEvidenceAsync(
   context: WorkflowContext,
   input:
-    | WorkflowValidationEvidenceInput[]
-    | { validationEvidence?: WorkflowValidationEvidenceInput[] },
+    WorkflowValidationEvidenceInput[] | { validationEvidence?: WorkflowValidationEvidenceInput[] },
 ): Promise<ValidationEvidenceRecord[]> {
   const timestamp = now();
   const entries = Array.isArray(input) ? input : (input.validationEvidence ?? []);

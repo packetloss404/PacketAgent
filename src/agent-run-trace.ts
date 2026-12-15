@@ -11,19 +11,9 @@ const REDACTED = "[redacted]";
 const CIRCULAR = "[circular]";
 
 export type AgentRunTraceSpanType =
-  | "run"
-  | "input"
-  | "step"
-  | "tool_call"
-  | "log"
-  | "output"
-  | "evaluation"
-  | "error";
+  "run" | "input" | "step" | "tool_call" | "log" | "output" | "evaluation" | "error";
 export type AgentRunTraceSpanStatus =
-  | AgentRunStatus
-  | AgentRunStepStatus
-  | AgentRunToolCall["status"]
-  | AgentRunLogLevel;
+  AgentRunStatus | AgentRunStepStatus | AgentRunToolCall["status"] | AgentRunLogLevel;
 
 export interface AgentRunTraceSpan {
   id: string;

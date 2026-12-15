@@ -3,9 +3,7 @@ export const WORKER_ARTIFACT_MANIFEST_SCHEMA_VERSION =
   "packetagent.worker-artifact-manifest/v1" as const;
 
 export type WorkerEvidenceRedactionClassification =
-  | "public_metadata"
-  | "internal"
-  | "sensitive_reference";
+  "public_metadata" | "internal" | "sensitive_reference";
 
 export type WorkerEvidenceSourceKind =
   | "worker_event"
@@ -66,10 +64,7 @@ export interface WorkerArtifactResourceDescriptor {
 }
 
 export type WorkerArtifactProducerKind =
-  | "worker_provider"
-  | "worker_tool"
-  | "worker_runtime"
-  | "external";
+  "worker_provider" | "worker_tool" | "worker_runtime" | "external";
 
 export interface WorkerArtifactProvenance {
   readonly producerKind: WorkerArtifactProducerKind;

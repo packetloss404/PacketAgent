@@ -273,8 +273,7 @@ export function sqliteJobMetricSnapshotsRepository(
       const db = openSqliteDatabase(dbPath);
       try {
         const row = db.prepare("select count(*) as count from job_metric_snapshots").get() as
-          | { count: number }
-          | undefined;
+          { count: number } | undefined;
         return row?.count ?? 0;
       } finally {
         db.close();

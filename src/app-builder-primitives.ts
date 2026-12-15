@@ -1,9 +1,5 @@
 export type AppBuilderPrimitiveKind =
-  | "ai_feature"
-  | "database_crud"
-  | "scheduled_job"
-  | "webhook"
-  | "payment";
+  "ai_feature" | "database_crud" | "scheduled_job" | "webhook" | "payment";
 
 export type AppBuilderPrimitiveReadinessStatus = "ready" | "needs_setup";
 
