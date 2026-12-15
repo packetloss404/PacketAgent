@@ -557,3 +557,45 @@ function artifactManifest(sourceEvidenceId: string): WorkerArtifactManifest {
 function digest(value: unknown): string {
   return `sha256:${createHash("sha256").update(canonicalWorkerJson(value)).digest("hex")}`;
 }
+
+test("retention deletes artifact bytes before the store transaction and mutates synchronously", async () => {
+  let data = retentionData();
+  const order: string[] = [];
+  let sequence = 0;
+  const service = createWorkerRetentionService({
+    loadStore: () => data,
+    mutateStore: async (mutator) => {
+      order.push("transaction");
+      const draft = structuredClone(data);
+      const value = mutator(draft);
+      // A promise here would mean the SQLite write lock is held across I/O.
+      assert.equal(value instanceof Promise, false, "retention mutator must be synchronous");
+      data = draft;
+      return value;
+    },
+    artifactPort: {
+      async delete(input) {
+        order.push(`delete:${input.manifestId}`);
+        return "deleted";
+      },
+    },
+    now: () => new Date(NOW),
+    id: () => `sync-retention-event-${++sequence}`,
+  });
+
+  const result = await service.cleanup({
+    workspaceId: "alpha",
+    policy: POLICY,
+    maxItems: 100,
+    maxDurationMs: 5_000,
+  });
+
+  assert.equal(result.categories.artifact.deleted, 1);
+  assert.equal(order.at(-1), "transaction");
+  assert.ok(order.slice(0, -1).every((entry) => entry.startsWith("delete:")));
+  assert.equal(order.length, 2);
+  assert.equal(
+    data.workerEvents.some((event) => event.data?.resourceKind === "artifact_bytes"),
+    true,
+  );
+});

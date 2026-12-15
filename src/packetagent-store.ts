@@ -76,7 +76,11 @@ import {
 } from "./store/dual-write.js";
 import { loadStoreFromBackend } from "./store/runtime.js";
 import type { AsyncStoreBackend, StoreBackend } from "./store/backends/types.js";
-import { jsonStoreBackend, syncStoreAsyncBackend } from "./store/backends/json.js";
+import {
+  jsonStoreBackend,
+  persistMutatedStore,
+  syncStoreAsyncBackend,
+} from "./store/backends/json.js";
 import {
   mutateSqliteStore,
   persistSqliteStoreRows,
@@ -246,10 +250,11 @@ export function mutateStore<T>(mutator: (data: PacketAgentData) => T): T {
 
   // Mutate a private snapshot so a throwing mutator cannot leak partial
   // changes through the process cache (matches mutateStoreAsync).
-  const data = structuredClone(loadStore());
+  const backend = currentStoreBackend();
+  const data = structuredClone(loadStoreFromBackend(backend));
   const result = mutator(data);
-  persistStore(data);
-  setCachedStore(data, currentStoreBackend().key);
+  persistMutatedStore(backend, data);
+  setCachedStore(data, backend.key);
   return result;
 }
 

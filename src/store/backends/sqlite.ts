@@ -195,7 +195,13 @@ export async function mutateSqliteStoreAsync<T>(
       const loaded = loadSqliteStoreForMutation(db);
       const data = loaded?.data ?? seedStore();
       const pending = mutator(data);
-      const result = pending instanceof Promise || isPromiseLike(pending) ? await pending : pending;
+      let result: T;
+      if (pending instanceof Promise || isPromiseLike(pending)) {
+        warnAsyncSqliteMutator();
+        result = await pending;
+      } else {
+        result = pending;
+      }
       persistSqliteStoreRows(db, data, loaded?.snapshot);
       db.exec("commit");
       setCachedStore(data, backendKey);
@@ -212,6 +218,23 @@ export async function mutateSqliteStoreAsync<T>(
       flushPendingDualWrites();
     }
   }
+}
+
+let warnedAsyncSqliteMutator = false;
+
+/**
+ * An awaited mutator keeps `begin immediate` open across the await, so every
+ * other connection (the scheduler, request handlers in this process using a
+ * fresh connection) blocks the event loop in busy_timeout until it finishes.
+ * Callers still work, but should do I/O before or after the mutation instead.
+ */
+function warnAsyncSqliteMutator(): void {
+  if (warnedAsyncSqliteMutator) return;
+  warnedAsyncSqliteMutator = true;
+  process.emitWarning(
+    "A SQLite store mutator returned a promise; the write transaction stays open across the await. Move I/O outside mutateStoreAsync.",
+    { code: "PACKETAGENT_ASYNC_SQLITE_MUTATOR" },
+  );
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -259,16 +282,33 @@ function loadSqliteStoreCore(
 
   const partial: Partial<PacketAgentData> = { rateLimits };
   const appRecordKeys = new Set<string>();
+  // Accumulate in place: copying the collection per row (`[...existing, row]`)
+  // made loading O(n^2) in the row count (50k rows took ~8 s).
+  const mapCollections: Partial<Record<StoreCollectionKey, Record<string, unknown>>> = {};
+  const listCollections: Partial<Record<StoreCollectionKey, unknown[]>> = {};
   for (const row of rows) {
     appRecordKeys.add(`${row.collection}${ROW_KEY_SEPARATOR}${row.id}`);
     const payload = JSON.parse(row.payload) as unknown;
     if (MAP_COLLECTIONS.includes(row.collection as (typeof MAP_COLLECTIONS)[number])) {
-      const existing = partial[row.collection] as Record<string, unknown> | undefined;
-      partial[row.collection] = { ...existing, ...(payload as Record<string, unknown>) } as never;
+      const target = (mapCollections[row.collection] ??= {});
+      // defineProperty (not assignment) keeps spread semantics for every key.
+      for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
+        Object.defineProperty(target, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       continue;
     }
-    const existing = partial[row.collection] as unknown[] | undefined;
-    partial[row.collection] = [...(existing ?? []), payload] as never;
+    (listCollections[row.collection] ??= []).push(payload);
+  }
+  for (const [collection, value] of Object.entries(mapCollections)) {
+    partial[collection as StoreCollectionKey] = value as never;
+  }
+  for (const [collection, value] of Object.entries(listCollections)) {
+    partial[collection as StoreCollectionKey] = value as never;
   }
   mergeDedicatedRelationalCollections(partial, dedicatedCollections);
 

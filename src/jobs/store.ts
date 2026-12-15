@@ -8,9 +8,11 @@ import {
   clearStoreCache,
   findJobIndexed,
   listJobsForWorkspaceIndexed,
+  loadStore,
   loadStoreAsync,
   mutateStore,
   mutateStoreAsync,
+  resolvePacketAgentStoreMode,
   type AgentRecord,
   type JobRecord,
   type JobStatus,
@@ -25,6 +27,31 @@ function nowIso(): string {
 
 function isSqliteMode(): boolean {
   return process.env.PACKETAGENT_STORE === "sqlite";
+}
+
+/**
+ * True for the single-process JSON file store, whose in-process cache is the
+ * authoritative copy of the data (every write goes through it). Managed
+ * Postgres is excluded: another process may have enqueued a job this process's
+ * cache has not seen.
+ */
+function isLocalJsonMode(): boolean {
+  const resolution = resolvePacketAgentStoreMode();
+  return resolution.mode === "json" && resolution.managedDatabaseUrlKeys.length === 0;
+}
+
+function hasDueQueuedJob(jobs: readonly JobRecord[], now: Date): boolean {
+  const nowMs = now.getTime();
+  return jobs.some((job) => job.status === "queued" && Date.parse(job.scheduledAt) <= nowMs);
+}
+
+/**
+ * Read-only pre-check for the JSON claim path: when nothing is due, skip the
+ * mutation entirely instead of cloning and re-serializing the whole store on
+ * every scheduler poll.
+ */
+function jsonStoreHasNoDueJob(now: Date): boolean {
+  return isLocalJsonMode() && !hasDueQueuedJob(loadStore().jobs, now);
 }
 
 export interface EnqueueJobInput {
@@ -227,6 +254,7 @@ export async function claimNextJob(now: Date): Promise<JobRecord | null> {
   });
   await previous;
   try {
+    if (jsonStoreHasNoDueJob(now)) return null;
     const claimed = mutateStore((data) => {
       const candidate = data.jobs
         .filter((j) => j.status === "queued" && Date.parse(j.scheduledAt) <= now.getTime())
@@ -454,6 +482,7 @@ export function createAsyncJobSchedulerStorage(): JobSchedulerStorage {
       });
       await previous;
       try {
+        if (jsonStoreHasNoDueJob(now)) return null;
         const claimed = await mutateStoreAsync((data) => {
           const candidate = data.jobs
             .filter((j) => j.status === "queued" && Date.parse(j.scheduledAt) <= now.getTime())

@@ -769,3 +769,26 @@ test("createJobsRepository returns sqlite impl when env requests it", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("sqlite repository writes invalidate the process store cache", async () => {
+  const { clearStoreCache, loadStore, mutateStore } = await import("../packetagent-store.js");
+  withTempSqlite((repo) => {
+    clearStoreCache();
+    mutateStore((data) => {
+      data.jobs.push(makeRecord({ id: "job_cache", workspaceId: "ws_cache" }));
+    });
+    assert.equal(loadStore().jobs.find((job) => job.id === "job_cache")?.status, "queued");
+
+    repo.update("ws_cache", "job_cache", { status: "failed", error: "boom" });
+    assert.equal(loadStore().jobs.find((job) => job.id === "job_cache")?.status, "failed");
+
+    repo.upsert(makeRecord({ id: "job_cache", workspaceId: "ws_cache", status: "canceled" }));
+    assert.equal(loadStore().jobs.find((job) => job.id === "job_cache")?.status, "canceled");
+
+    repo.upsert(makeRecord({ id: "job_cache_due", workspaceId: "ws_cache" }));
+    assert.ok(loadStore().jobs.some((job) => job.id === "job_cache_due"));
+    repo.claimNext(new Date("2026-04-27T00:00:00.000Z"));
+    assert.equal(loadStore().jobs.find((job) => job.id === "job_cache_due")?.status, "running");
+    clearStoreCache();
+  });
+});

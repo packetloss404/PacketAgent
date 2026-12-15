@@ -19,7 +19,11 @@ import { WORKER_EFFECT_RECEIPT_SCHEMA_VERSION, type WorkerEffectReceipt } from "
 import { appendWorkerJournalEntry } from "./journal.js";
 import { WORKER_ARTIFACT_MANIFEST_SCHEMA_VERSION, type WorkerArtifactManifest } from "./types.js";
 import { computeWorkerArtifactManifestDigest } from "./validation.js";
-import { buildWorkerObservabilityRollups, createWorkerRollupRepository } from "./rollups.js";
+import {
+  buildWorkerObservabilityRollups,
+  buildWorkerRunObservabilityRollup,
+  createWorkerRollupRepository,
+} from "./rollups.js";
 
 const NOW = "2026-07-27T18:00:00.000Z";
 const LATER = "2026-07-27T18:05:00.000Z";
@@ -498,3 +502,37 @@ function reverseSourceArrays(data: PacketAgentData): void {
   data.workerArtifactManifests.reverse();
   data.activities.reverse();
 }
+
+test("a single-run rollup matches the run entry of the full rollup set", () => {
+  const data = canonicalData();
+  data.workerRuns.push(
+    makeWorkerRun({
+      id: "run-2",
+      workspaceId: "alpha",
+      workerDefinitionId: "definition-1",
+      workerVersionId: "version-1",
+      workerDeploymentId: "deployment-1",
+      createdAt: LATER,
+      updatedAt: LATER,
+    }),
+  );
+  append("event-provider", "worker.provider.completed", data, {
+    source: "provider",
+    correlation: { providerCallId: "provider-call-1" },
+  });
+  append("event-tool", "worker.tool.completed", data, {
+    source: "tool",
+    correlation: { toolCallId: "tool-1" },
+  });
+  data.providerCalls.push(providerCall());
+
+  const full = buildWorkerObservabilityRollups(data, "alpha");
+  for (const runId of ["run-1", "run-2"]) {
+    assert.deepEqual(
+      buildWorkerRunObservabilityRollup(data, "alpha", runId),
+      full.runs.find((rollup) => rollup.identity.workerRunId === runId),
+    );
+  }
+  assert.equal(buildWorkerRunObservabilityRollup(data, "alpha", "missing"), null);
+  assert.equal(buildWorkerRunObservabilityRollup(data, "beta", "run-1"), null);
+});
