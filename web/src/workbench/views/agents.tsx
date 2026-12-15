@@ -9,6 +9,7 @@ import { AccessibleTabPanel, AccessibleTabs } from "@/components/AccessibleTabs"
 import { useWorkbench } from "../workbench-state";
 import { api } from "@/lib/api";
 import { canManageWorkspaceRole } from "@/lib/roles";
+import { idempotencyKey } from "@/lib/idempotency";
 import type { AgentBundleImportPreview, AgentRecord, GeneratedAppSummary } from "@/lib/types";
 
 const EMPTY_AGENTS: AgentRecord[] = [];
@@ -63,7 +64,7 @@ export function AgentsView() {
       const result = await api.importAgentBundle({
         bundle: importBundle,
         acknowledgeUntrustedPublisher: acknowledgePublisher,
-        idempotencyKey: globalThis.crypto?.randomUUID?.() ?? `agent-import-${Date.now()}`,
+        idempotencyKey: idempotencyKey(),
       });
       setImportPreview(null);
       setImportBundle(null);
