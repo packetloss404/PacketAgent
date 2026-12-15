@@ -171,8 +171,9 @@ The review treated the existing code as unverified, even where tests passed.
   old checkpoints still restore.
 - **Cost budgets that were not.** OpenAI returns dated snapshot names, which
   missed the alias-keyed price table, so every OpenAI call cost $0; any
-  unpriced model did the same. Unpriced usage is now flagged and charged the
-  whole reservation, and current Claude and OpenAI snapshot models are priced
+  unpriced model did the same. Unpriced usage is now flagged and charged a
+  conservative estimate (its tokens at the provider's highest listed rate),
+  and current Claude and OpenAI snapshot models are priced
   (`d671e1b`, `0cf4e76`). Evaluation-phase provider errors are now charged
   too.
 

@@ -50,6 +50,12 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
   workspace.
 - `db:restore` refuses to replace a database a running server still holds;
   stop the server or pass `--force`.
+- A JSON store that cannot be parsed now stops startup (after being moved to
+  `.corrupt-<timestamp>`) instead of being replaced with seed data. Restore a
+  backup, or set `PACKETAGENT_RESEED_ON_CORRUPT=true` outside production to
+  start fresh.
+- Budget reservations are pruned only after the longest rolling window in
+  their workspace has passed.
 - Containers gain a `HEALTHCHECK`; the compose file adds the docker socket
   group through `DOCKER_GID` (default 999).
 
@@ -112,9 +118,19 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
   longer overflow Node timers.
 - Recurring cron jobs (Worker cron projection, retention) keep recurring
   after a terminal failure.
+- A mutating tool call that outlives its deadline leaves its effect receipt
+  `prepared` (outcome uncertain), so recovery quarantines or reconciles the
+  run instead of recording a completed timeout and repeating the effect.
+- API-created `agent.run` jobs always use the manual trigger, so they cannot
+  skip tool-launch approval.
+- In SQLite mode a process now sees role and membership changes another
+  process committed; `PACKETAGENT_STORE` is parsed case-insensitively for
+  session and rate-limit lookups; workflow routes work in managed-Postgres
+  mode.
 - Provider cost accounting: OpenAI snapshot models such as
   `gpt-4o-mini-2024-07-18` were always charged $0; any unpriced model is now
-  marked `costUnknown` and charged the full reservation, so cost budgets can't
+  marked `costUnknown` and charged a conservative estimate (its tokens at the
+  provider's highest listed rates, capped at the reservation), so cost budgets can't
   be bypassed. Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 (with its long-prompt
   tier) and Fable/Mythos 5.2 are priced. OpenAI streams request usage, and
   aborted or failed streams report the usage they already had.
@@ -125,8 +141,11 @@ before it was fixed; the fixes were reviewed again by separate reviewers. See
   hangs `waitForExec`; codegen validation reports failure when the sandbox run
   produced no exit code; tool handlers that ignore their abort signal are
   bounded by the executor deadline; host commands escalate to SIGKILL.
-- The JSON store no longer replaces an unreadable file with seed data: a read
-  error is raised and an unparseable file is moved to `.corrupt-<timestamp>`.
+- The JSON store no longer replaces an unreadable file with seed data (which
+  also recreated the demo owner accounts): a read error is raised, and an
+  unparseable file is moved to `.corrupt-<timestamp>` and startup stops with
+  an error naming it. `PACKETAGENT_RESEED_ON_CORRUPT=true` opts back into a
+  fresh seed outside production.
   Writes fsync the file and directory.
 - The managed Postgres cache is set only after commit.
 - Web: rotating an agent webhook shows the new URL once instead of discarding
@@ -191,6 +210,11 @@ study; numbers are before -> after under the same conditions.
   execution job dead-letters.
 - `validateWorkerPersistence` is still quadratic and dominates read-model
   latency on large stores (about 2.9 s at 600 runs).
+- The per-account sign-in limit counts attempts before the password check, so
+  someone who knows an email address can lock that account out of new
+  sign-ins for 15 minutes (existing sessions keep working).
+- About 40 store-mode checks outside the session and rate-limit paths still
+  compare `PACKETAGENT_STORE` case-sensitively; use lowercase values.
 - The Admin Roles tab still scrolls horizontally on phones, and `/builder`
   does not mount the command palette.
 - Live PacketChat and PacketPhone interoperability remains uncertified.
