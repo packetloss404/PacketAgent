@@ -6,6 +6,30 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Changed
+
+- The web workbench builds with Tailwind CSS 4 (from 3.4.19). It uses the
+  separate `@tailwindcss/postcss` plugin and the CSS-first entry point, and
+  keeps the existing theme through `@config`. Compatibility rules in
+  `web/src/index.css` preserve the Tailwind 3 look: the 1-2 px radius scale is
+  inlined because the app's own `--radius-*` tokens would otherwise be picked
+  up, and the default border colour, placeholder colour and button cursor are
+  restored. A screenshot comparison of 10 workbench pages showed no
+  differences beyond relative timestamps.
+- The container image is based on `node:26-bookworm-slim` (from Node 22). The
+  package still supports Node 22.5 or later.
+- Prettier 3.10.2 reformatted 65 source files; formatting only.
+- CI uses `actions/checkout`, `actions/setup-node` and
+  `actions/upload-artifact` v7.
+- Dependency updates: `tsx` 4.23.15, `tailwind-merge` 3.7.3, `playwright`
+  1.66.0, `@types/nodemailer` 8.0.2, `autoprefixer` 10.7.1,
+  `eslint-plugin-react-refresh` 0.5.8 and `globals` 17.15.0.
+
+### Fixed
+
+- `package.json` pointed its homepage at a GitHub Pages site that does not
+  exist; it now points at the repository README.
+
 ## [0.2.0] - 2026-12-15
 
 First tagged release. It packages everything on `main` since the 0.1.0
