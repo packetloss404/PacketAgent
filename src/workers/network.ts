@@ -223,6 +223,51 @@ export function assertPublicAddress(address: string): void {
       "Worker network resolution returned a non-public address.",
     );
   }
+  // 64:ff9b::/96 is the NAT64 well-known prefix: a DNS64/NAT64 gateway
+  // forwards it to the embedded IPv4 address, which must itself be public.
+  if (family === 6 && NAT64_WELL_KNOWN_PREFIX.check(normalized, "ipv6")) {
+    const embedded = embeddedIpv4(normalized);
+    if (!embedded || BLOCKED_ADDRESSES.check(embedded, "ipv4")) {
+      throw new WorkerNetworkError(
+        "blocked_address",
+        "Worker network resolution returned a non-public address.",
+      );
+    }
+  }
+}
+
+/** Last 32 bits of an IPv6 address as dotted IPv4, or null if unparsable. */
+function embeddedIpv4(address: string): string | null {
+  const groups = ipv6Groups(address);
+  if (!groups) return null;
+  const high = groups[6]!;
+  const low = groups[7]!;
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".");
+}
+
+function ipv6Groups(address: string): number[] | null {
+  let text = address;
+  const dotted = text.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const octets = dotted.slice(1, 5).map(Number);
+    if (octets.some((octet) => octet > 255)) return null;
+    text = `${text.slice(0, -dotted[0].length)}${((octets[0]! << 8) | octets[1]!).toString(16)}:${(
+      (octets[2]! << 8) |
+      octets[3]!
+    ).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const parse = (part: string): number[] =>
+    part === "" ? [] : part.split(":").map((group) => Number.parseInt(group, 16));
+  const head = parse(halves[0]!);
+  const tail = halves.length === 2 ? parse(halves[1]!) : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return null;
+  const groups = [...head, ...new Array<number>(missing).fill(0), ...tail];
+  return groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xffff)
+    ? groups
+    : null;
 }
 
 function addressesEqual(expected: string, actual: string): boolean {
@@ -260,13 +305,22 @@ function boundedPositive(value: number | undefined, fallback: number, maximum: n
 
 function connectPinned(input: WorkerNetworkConnectInput): Promise<WorkerNetworkConnectResponse> {
   return new Promise((resolve, reject) => {
+    // The socket idle timeout alone lets a peer that drips one byte per
+    // interval hold a delivery open indefinitely, so the whole exchange is
+    // also bounded by an absolute deadline combined with the caller's signal.
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]);
     let settled = false;
     const finish = (error: Error | null, response?: WorkerNetworkConnectResponse): void => {
       if (settled) return;
       settled = true;
+      signal.removeEventListener("abort", onAbort);
       if (error) reject(error);
       else resolve(response!);
     };
+    if (signal.aborted) {
+      finish(abortError(input.signal));
+      return;
+    }
     const lookup: LookupFunction = (_hostname, options, callback) => {
       if (options.all) {
         callback(null, [input.pinnedAddress]);
@@ -283,7 +337,7 @@ function connectPinned(input: WorkerNetworkConnectInput): Promise<WorkerNetworkC
       headers: { ...input.headers },
       lookup,
       agent: false,
-      signal: input.signal,
+      signal,
     };
     const requestFn = input.url.protocol === "https:" ? httpsRequest : httpRequest;
     const request = requestFn(options, (response) => {
@@ -329,10 +383,28 @@ function connectPinned(input: WorkerNetworkConnectInput): Promise<WorkerNetworkC
     request.setTimeout(input.timeoutMs, () => {
       request.destroy(new Error("Worker network request timed out."));
     });
+    function onAbort(): void {
+      const error = abortError(input.signal);
+      request.destroy(error);
+      finish(error);
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
     request.on("error", (error) => finish(error));
     if (input.body !== undefined) request.write(input.body);
     request.end();
   });
+}
+
+/**
+ * Test-only access to the pinned transport. It performs no destination
+ * validation; production callers must go through createWorkerNetworkClient.
+ */
+export const connectPinnedForTests = connectPinned;
+
+function abortError(callerSignal: AbortSignal): WorkerNetworkError {
+  return callerSignal.aborted
+    ? new WorkerNetworkError("request_failed", "Worker network request was aborted.")
+    : new WorkerNetworkError("request_failed", "Worker network request exceeded its deadline.");
 }
 
 function safeHeaders(headers: IncomingHttpHeaders): Record<string, string> {
@@ -368,6 +440,8 @@ function createBlockedAddresses(): BlockList {
     ["::", 96],
     ["64:ff9b:1::", 48],
     ["100::", 64],
+    // Teredo tunnels embed (obfuscated) IPv4 endpoints that bypass this list.
+    ["2001::", 32],
     ["2001:db8::", 32],
     ["2002::", 16],
     ["fc00::", 7],
@@ -384,3 +458,9 @@ function createBlockedAddresses(): BlockList {
 }
 
 const BLOCKED_ADDRESSES = createBlockedAddresses();
+
+const NAT64_WELL_KNOWN_PREFIX = (() => {
+  const prefix = new BlockList();
+  prefix.addSubnet("64:ff9b::", 96, "ipv6");
+  return prefix;
+})();

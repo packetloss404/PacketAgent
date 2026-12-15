@@ -322,6 +322,17 @@ test("PacketChat route configuration rejects weak callback and non-origin base v
       ),
     /configuration is invalid/,
   );
+  // The route carries a bearer token and signed callbacks: TLS is mandatory.
+  for (const override of [
+    { endpoint: "http://chat.example.test/api/worker-messages" },
+    { callbackBaseUrl: "http://agent.example.test" },
+  ]) {
+    assert.throws(
+      () =>
+        parsePacketChatRouteConfig(JSON.stringify({ ...JSON.parse(routeConfig()), ...override })),
+      /configuration is invalid/,
+    );
+  }
 });
 
 const LIVE_PACKETCHAT_INTEROP_ENV_KEYS = [

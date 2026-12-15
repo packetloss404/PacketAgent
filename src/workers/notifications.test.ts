@@ -229,6 +229,43 @@ test("a pending delivery survives store serialization and resumes with the same 
   assert.doesNotThrow(() => validateWorkerPersistence(afterRestart.data));
 });
 
+test("a store commit failure after a successful send is not recorded as a transport failure", async () => {
+  const harness = notificationHarness();
+  const created = await harness.transact((draft) => appendProgressNotification(draft));
+  const outbox = created.outboxItems[0]!;
+  let sends = 0;
+  let failNextMutation = false;
+  const service = createWorkerNotificationService({
+    mutateStore: (mutation) => {
+      if (failNextMutation) {
+        failNextMutation = false;
+        throw new Error("store unavailable");
+      }
+      return harness.mutateStore(mutation);
+    },
+    transport: {
+      async deliver() {
+        sends += 1;
+        failNextMutation = true;
+        return { deliveryReference: "provider-request-commit-failure" };
+      },
+    },
+    now: harness.now,
+  });
+
+  await assert.rejects(
+    service.deliver({ workspaceId: "workspace-1", outboxItemId: outbox.id }),
+    /store unavailable/,
+  );
+  assert.equal(sends, 1);
+  const stored = harness.data.workerNotificationDeliveries.find(
+    (record) => record.id === outbox.id,
+  );
+  assert.equal(stored?.status, "sending");
+  assert.equal(stored?.lastFailureCode, undefined);
+  assert.equal(stored?.attemptCount, 1);
+});
+
 test("dead-letter redrive is bounded, audited, idempotent, and restart-safe", async () => {
   const failedHarness = notificationHarness();
   const created = await failedHarness.transact((draft) =>
