@@ -314,6 +314,7 @@ async function createHarness(options: { readonly requirePackageSignature?: boole
   const issued = await trust.issueCredential({
     workspaceId: "alpha",
     subjectId: "packetbench:signature-route-test",
+    allowedCredentialRefs: ["vault:release-api"],
     allowedOperations: ["package.validate", "package.deploy", "deployment.inspect"],
     requirePackageSignature: options.requirePackageSignature ?? true,
     createdBy: ADMIN,

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 import {
   assertPublicAddress,
+  connectPinnedForTests,
   createWorkerNetworkClient,
   validateWorkerNetworkUrl,
   WorkerNetworkError,
@@ -159,4 +162,73 @@ test("Worker network accepts a public IPv6 literal without invoking DNS", async 
   });
   assert.equal(response.status, 204);
   assert.equal(lookedUp, false);
+});
+
+test("Worker network blocks Teredo and NAT64 prefixes that embed non-public IPv4", () => {
+  for (const address of [
+    "2001::1",
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "64:ff9b::7f00:1",
+    "64:ff9b::127.0.0.1",
+    "64:ff9b::a9fe:a9fe",
+    "64:ff9b::10.0.0.1",
+    "64:ff9b:0:0:0:0:c0a8:101",
+  ]) {
+    assert.throws(
+      () => assertPublicAddress(address),
+      (error: unknown) => error instanceof WorkerNetworkError && error.code === "blocked_address",
+      address,
+    );
+  }
+  // NAT64 to a public IPv4 destination stays reachable from DNS64 networks.
+  assert.doesNotThrow(() => assertPublicAddress("64:ff9b::5db8:d822"));
+  assert.doesNotThrow(() => assertPublicAddress("64:ff9b::93.184.216.34"));
+});
+
+test("Worker pinned transport enforces an absolute deadline against slow-drip responses", async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/plain" });
+    const timer = setInterval(() => response.write("."), 20);
+    response.on("close", () => clearInterval(timer));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      connectPinnedForTests({
+        url: new URL(`http://drip.example.test:${port}/`),
+        method: "GET",
+        headers: {},
+        pinnedAddress: { address: "127.0.0.1", family: 4 },
+        signal: new AbortController().signal,
+        timeoutMs: 250,
+        maxResponseBytes: 1024 * 1024,
+      }),
+      (error: unknown) =>
+        error instanceof WorkerNetworkError &&
+        error.code === "request_failed" &&
+        /deadline/.test(error.message),
+    );
+    assert.ok(Date.now() - started < 5_000);
+
+    const caller = new AbortController();
+    const pending = connectPinnedForTests({
+      url: new URL(`http://drip.example.test:${port}/`),
+      method: "GET",
+      headers: {},
+      pinnedAddress: { address: "127.0.0.1", family: 4 },
+      signal: caller.signal,
+      timeoutMs: 10_000,
+      maxResponseBytes: 1024 * 1024,
+    });
+    setTimeout(() => caller.abort(), 50);
+    await assert.rejects(
+      pending,
+      (error: unknown) => error instanceof WorkerNetworkError && /aborted/.test(error.message),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

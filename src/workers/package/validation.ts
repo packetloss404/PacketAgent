@@ -220,7 +220,10 @@ export async function verifyWorkerPackage(
 
   const payload = canonicalWorkerPackageBytes(validation.value);
   const preAuthenticationEncoding = workerPackageDssePreAuthenticationEncoding(validation.value);
-  let verifiedSignatures = 0;
+  // Count distinct verified signers, not envelope entries: the same signature
+  // re-encoded (base64 vs base64url, padded vs unpadded) must not inflate the
+  // persisted verified-signature count.
+  const verifiedSigners = new Set<string>();
   for (const signature of envelope.signatures) {
     const verified = await options.verifySignature({
       keyid: signature.keyid,
@@ -229,8 +232,9 @@ export async function verifyWorkerPackage(
       payload,
       preAuthenticationEncoding,
     });
-    if (verified) verifiedSignatures += 1;
+    if (verified) verifiedSigners.add(signatureIdentity(signature.keyid, signature.sig));
   }
+  const verifiedSignatures = verifiedSigners.size;
   if (options.requireSignature && verifiedSignatures === 0) {
     return {
       ok: false,
@@ -577,8 +581,10 @@ function validateDsseEnvelope(value: unknown, issues: WorkerContractIssue[]): vo
   });
   const seen = new Set<string>();
   envelope.signatures.forEach((entry, index) => {
-    if (!isRecord(entry) || typeof entry.sig !== "string") return;
-    const key = `${typeof entry.keyid === "string" ? entry.keyid : ""}|${entry.sig}`;
+    if (!isRecord(entry) || typeof entry.sig !== "string" || !isBase64(entry.sig)) return;
+    const key = `${typeof entry.keyid === "string" ? entry.keyid : ""}|${Buffer.from(
+      decodeBase64(entry.sig),
+    ).toString("hex")}`;
     if (seen.has(key)) {
       addIssue(
         issues,
@@ -776,6 +782,15 @@ function isBase64(value: string): boolean {
   if (!value || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return false;
   const unpaddedLength = value.replace(/=+$/, "").length;
   return unpaddedLength % 4 !== 1;
+}
+
+/**
+ * A keyed signature is identified by its key; an unkeyed one by its decoded
+ * bytes, so encoding variants of one signature collapse to one identity.
+ */
+function signatureIdentity(keyid: string | undefined, sig: string): string {
+  if (typeof keyid === "string" && keyid.length > 0) return `keyid:${keyid}`;
+  return `sig:${Buffer.from(decodeBase64(sig)).toString("hex")}`;
 }
 
 function decodeBase64(value: string): Uint8Array {

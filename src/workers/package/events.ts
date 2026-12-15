@@ -21,6 +21,7 @@ import {
   type PacketProductTrustService,
 } from "./trust.js";
 import type { WorkerPackageDeploymentRecord } from "./trust-types.js";
+import { isSamePacketProductFamily, type PacketProductName } from "./types.js";
 import {
   PACKET_PRODUCT_EVENT_ACKNOWLEDGEMENT_SCHEMA_VERSION,
   PACKET_PRODUCT_EVENT_PAGE_SCHEMA_VERSION,
@@ -150,7 +151,7 @@ export function createPacketProductEventService(
     });
     const data = await loadStore();
     validateWorkerPersistence(data);
-    const scope = resolveScope(data, input);
+    const scope = resolveScope(data, input, auth.product);
     const acknowledgement = currentCursor(data, auth, scope);
     const explicitCursor = normalizeCursor(input.cursor);
     const selectedCursor =
@@ -192,7 +193,7 @@ export function createPacketProductEventService(
   async function getEvidence(
     input: PacketProductEventScopeInput & { readonly eventId: string },
   ): Promise<{ readonly eventId: string; readonly evidence: WorkerEvidenceEntry }> {
-    await trust.authenticate({
+    const auth = await trust.authenticate({
       authorization: input.authorization,
       workspaceId: input.workspaceId,
       operation: "run.list_events",
@@ -201,11 +202,15 @@ export function createPacketProductEventService(
     validateWorkerPersistence(data);
     const requested = decodeEventCursor(input.eventId);
     if (requested.workspaceId !== input.workspaceId) throw invalidCursor();
-    const scope = resolveScope(data, {
-      workspaceId: input.workspaceId,
-      workerDeploymentId: requested.workerDeploymentId,
-      ...(requested.workerRunId ? { workerRunId: requested.workerRunId } : {}),
-    });
+    const scope = resolveScope(
+      data,
+      {
+        workspaceId: input.workspaceId,
+        workerDeploymentId: requested.workerDeploymentId,
+        ...(requested.workerRunId ? { workerRunId: requested.workerRunId } : {}),
+      },
+      auth.product,
+    );
     const cursor = resolveCursor(data, input.eventId, scope);
     const event = data.workerEvents.find(
       (record) =>
@@ -263,7 +268,7 @@ export function createPacketProductEventService(
     });
     const loaded = await loadStore();
     validateWorkerPersistence(loaded);
-    const loadedScope = resolveScope(loaded, input);
+    const loadedScope = resolveScope(loaded, input, auth.product);
     const decoded = resolveCursor(loaded, input.cursor, loadedScope);
     const requestDigest = digest({
       credentialId: auth.credentialId,
@@ -277,7 +282,7 @@ export function createPacketProductEventService(
 
     return await mutateStore((data) => {
       validateWorkerPersistence(data);
-      const scope = resolveScope(data, input);
+      const scope = resolveScope(data, input, auth.product);
       const existing = data.packetProductEventAcknowledgements.find(
         (record) =>
           record.workspaceId === input.workspaceId &&
@@ -372,6 +377,7 @@ interface EventCursorEnvelope {
 function resolveScope(
   data: PacketAgentData,
   input: Pick<PacketProductEventScopeInput, "workspaceId" | "workerDeploymentId" | "workerRunId">,
+  product: PacketProductName,
 ): ResolvedEventScope {
   requireNonEmpty(input.workspaceId, "PacketAgent-Workspace-Id");
   const run = input.workerRunId
@@ -401,9 +407,12 @@ function resolveScope(
       400,
     );
   }
+  // Another Packet product's deployment is indistinguishable from a missing one.
   const binding = data.workerPackageDeployments.find(
     (record) =>
-      record.workspaceId === input.workspaceId && record.workerDeploymentId === workerDeploymentId,
+      record.workspaceId === input.workspaceId &&
+      record.workerDeploymentId === workerDeploymentId &&
+      isSamePacketProductFamily(record.actor.product, product),
   );
   if (!binding) {
     throw new PacketProductEventError(

@@ -47,6 +47,22 @@ export function isPacketProductName(value: unknown): value is PacketProductName 
   return PACKET_PRODUCT_SOURCE_IDENTITIES.some((identity) => identity.product === value);
 }
 
+/**
+ * PacketADE is the frozen legacy name of PacketBench, so both names belong to
+ * one ownership family. Every other product is its own family.
+ */
+export function packetProductFamily(product: PacketProductName): PacketProductName {
+  return product === "PacketADE" ? "PacketBench" : product;
+}
+
+export function isSamePacketProductFamily(left: unknown, right: unknown): boolean {
+  return (
+    isPacketProductName(left) &&
+    isPacketProductName(right) &&
+    packetProductFamily(left) === packetProductFamily(right)
+  );
+}
+
 export function isPacketProductSourceIdentity(
   product: unknown,
   kind: unknown,

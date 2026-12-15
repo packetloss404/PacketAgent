@@ -370,12 +370,240 @@ test("authorized writes use durable per-credential rate buckets and audit reject
   );
 });
 
+test("Packet-product credentials may only bind vault references inside their operator ceiling", async () => {
+  const harness = makeHarness();
+  const unrestricted = await harness.service.issueCredential({
+    workspaceId: "alpha",
+    subjectId: "packetade:no-ceiling",
+    allowedOperations: ["package.validate"],
+    createdBy: ADMIN,
+  });
+  assert.deepEqual(unrestricted.credential.allowedCredentialRefs, []);
+  const fixture = await readFixture();
+
+  const rejected = await assertTrustError(
+    () =>
+      harness.service.acceptPackage({
+        authorization: `Bearer ${unrestricted.token}`,
+        workspaceId: "alpha",
+        workerPackage: fixture,
+        acceptedCapabilityIds: ["release-read"],
+      }),
+    "credential_ref_rejected",
+  );
+  assert.equal(rejected.status, 403);
+  assert.deepEqual(
+    rejected.options.issues?.map((issue) => [issue.path, issue.code]),
+    [["$.worker.content.credentialRefs[0]", "package.credential_ref.not_allowed"]],
+  );
+  assert.equal(harness.data.workerPackageReceipts.length, 0);
+  assert.ok(
+    harness.data.activities.some(
+      (activity) =>
+        activity.event === "worker_package.rejected" &&
+        activity.data.reason === "credential_ref_ceiling",
+    ),
+  );
+
+  // Packages that bind no vault references keep working without a ceiling.
+  const withoutRefs = reseal(fixture, (subject) => ({
+    ...subject,
+    idempotencyKey: `${subject.idempotencyKey}:no-refs`,
+    packageVersion: 2,
+    worker: { ...subject.worker, content: { ...subject.worker.content, credentialRefs: [] } },
+  }));
+  const accepted = await harness.service.acceptPackage({
+    authorization: `Bearer ${unrestricted.token}`,
+    workspaceId: "alpha",
+    workerPackage: withoutRefs,
+    acceptedCapabilityIds: ["release-read"],
+  });
+  assert.equal(accepted.replayed, false);
+
+  // Legacy records persisted before the ceiling existed load and resolve to none.
+  const legacyIndex = harness.data.packetProductCredentials.findIndex(
+    (record) => record.id === unrestricted.credential.id,
+  );
+  const { allowedCredentialRefs: _ceiling, ...legacy } =
+    harness.data.packetProductCredentials[legacyIndex]!;
+  harness.data.packetProductCredentials[legacyIndex] = legacy;
+  assert.doesNotThrow(() => validateWorkerPersistence(harness.data));
+  await assertTrustError(
+    () =>
+      harness.service.acceptPackage({
+        authorization: `Bearer ${unrestricted.token}`,
+        workspaceId: "alpha",
+        workerPackage: fixture,
+        acceptedCapabilityIds: ["release-read"],
+      }),
+    "credential_ref_rejected",
+  );
+
+  const otherCeiling = await harness.service.issueCredential({
+    workspaceId: "alpha",
+    subjectId: "packetade:other-ceiling",
+    allowedOperations: ["package.validate"],
+    allowedCredentialRefs: ["vault:other-api"],
+    createdBy: ADMIN,
+  });
+  await assertTrustError(
+    () =>
+      harness.service.acceptPackage({
+        authorization: `Bearer ${otherCeiling.token}`,
+        workspaceId: "alpha",
+        workerPackage: fixture,
+        acceptedCapabilityIds: ["release-read"],
+      }),
+    "credential_ref_rejected",
+  );
+
+  const allowed = await issueValidationCredential(harness);
+  assert.deepEqual(allowed.credential.allowedCredentialRefs, ["vault:release-api"]);
+  const receipt = await harness.service.acceptPackage({
+    authorization: `Bearer ${allowed.token}`,
+    workspaceId: "alpha",
+    workerPackage: fixture,
+    acceptedCapabilityIds: ["release-read"],
+  });
+  assert.equal(receipt.replayed, false);
+
+  for (const allowedCredentialRefs of [["sk-live-secret"], ["vault:a", "vault:a"]]) {
+    await assertTrustError(
+      () =>
+        harness.service.issueCredential({
+          workspaceId: "alpha",
+          subjectId: "packetade:bad-ceiling",
+          allowedOperations: ["package.validate"],
+          allowedCredentialRefs,
+          createdBy: ADMIN,
+        }),
+      "invalid_input",
+    );
+  }
+});
+
+test("package provenance and signing keys must match the authenticated Packet product", async () => {
+  const harness = makeHarness({ signatureVerifier: () => true });
+  const chat = await harness.service.issueCredential({
+    workspaceId: "alpha",
+    product: "PacketChat",
+    subjectId: "packetchat:room-service",
+    allowedOperations: ["package.validate"],
+    allowedCredentialRefs: ["vault:release-api"],
+    createdBy: ADMIN,
+  });
+  const benchPackage = asPacketBenchPackage(await readFixture());
+  const sourceMismatch = await assertTrustError(
+    () =>
+      harness.service.acceptPackage({
+        authorization: `Bearer ${chat.token}`,
+        workspaceId: "alpha",
+        workerPackage: benchPackage,
+        acceptedCapabilityIds: ["release-read"],
+      }),
+    "provenance_rejected",
+  );
+  assert.equal(sourceMismatch.status, 403);
+  assert.deepEqual(sourceMismatch.options.issues?.map((issue) => issue.code).sort(), [
+    "package.created_by.product_mismatch",
+    "package.source.product_mismatch",
+  ]);
+
+  const chatSourceBenchAuthor = reseal(benchPackage, (subject) => ({
+    ...subject,
+    source: { ...subject.source, product: "PacketChat", kind: "packetchat" },
+  }));
+  const authorMismatch = await assertTrustError(
+    () =>
+      harness.service.acceptPackage({
+        authorization: `Bearer ${chat.token}`,
+        workspaceId: "alpha",
+        workerPackage: chatSourceBenchAuthor,
+        acceptedCapabilityIds: ["release-read"],
+      }),
+    "provenance_rejected",
+  );
+  assert.deepEqual(
+    authorMismatch.options.issues?.map((issue) => issue.path),
+    ["$.createdBy.product"],
+  );
+  assert.equal(harness.data.workerPackageReceipts.length, 0);
+
+  // PacketADE and PacketBench are one legacy family.
+  const ade = await issueValidationCredential(harness);
+  const accepted = await harness.service.acceptPackage({
+    authorization: `Bearer ${ade.token}`,
+    workspaceId: "alpha",
+    workerPackage: benchPackage,
+    acceptedCapabilityIds: ["release-read"],
+  });
+  assert.equal(accepted.receipt.source.product, "PacketBench");
+});
+
+test("signature verification receives the authenticated product and counts distinct signers", async () => {
+  const seenProducts: unknown[] = [];
+  const harness = makeHarness({
+    signatureVerifier: (input) => {
+      seenProducts.push(input.product);
+      return true;
+    },
+  });
+  const issued = await issueValidationCredential(harness, true);
+  const unsigned = await readFixture();
+  const raw = Buffer.alloc(64, 0xfb);
+  const reencoded: WorkerPackage = {
+    ...unsigned,
+    integrity: {
+      ...unsigned.integrity,
+      dsseEnvelope: workerPackageDsseEnvelope(unsigned, [
+        { keyid: "packetade:test-key", sig: raw.toString("base64") },
+        { keyid: "packetade:test-key", sig: raw.toString("base64url") },
+      ]),
+    },
+  };
+  const duplicate = await assertTrustError(
+    () =>
+      harness.service.acceptPackage({
+        authorization: `Bearer ${issued.token}`,
+        workspaceId: "alpha",
+        workerPackage: reencoded,
+        acceptedCapabilityIds: ["release-read"],
+      }),
+    "invalid_package",
+  );
+  assert.ok(
+    duplicate.options.issues?.some((issue) => issue.code === "package.signature.duplicate"),
+  );
+
+  // Distinct signature bytes under one key still count as one verified signer.
+  seenProducts.length = 0;
+  const signed: WorkerPackage = {
+    ...unsigned,
+    integrity: {
+      ...unsigned.integrity,
+      dsseEnvelope: workerPackageDsseEnvelope(unsigned, [
+        { keyid: "packetade:test-key", sig: Buffer.alloc(64, 1).toString("base64") },
+        { keyid: "packetade:test-key", sig: Buffer.alloc(64, 2).toString("base64") },
+        { keyid: "packetade:test-key", sig: Buffer.alloc(64, 3).toString("base64url") },
+      ]),
+    },
+  };
+  const accepted = await harness.service.acceptPackage({
+    authorization: `Bearer ${issued.token}`,
+    workspaceId: "alpha",
+    workerPackage: signed,
+    acceptedCapabilityIds: ["release-read"],
+  });
+  assert.equal(accepted.receipt.integrity.verifiedSignatures, 1);
+  assert.deepEqual(seenProducts, ["PacketADE", "PacketADE", "PacketADE"]);
+});
+
 const TEST_SECRET = "a".repeat(43);
 
 function makeHarness(
   options: {
     readonly maxAttempts?: number;
-    readonly signatureVerifier?: () => boolean;
+    readonly signatureVerifier?: (input: { readonly product?: string }) => boolean;
   } = {},
 ) {
   const data = createSeedStore();
@@ -409,6 +637,7 @@ async function issueValidationCredential(
     workspaceId: "alpha",
     subjectId: "packetade:flight-service",
     allowedOperations: ["package.validate"],
+    allowedCredentialRefs: ["vault:release-api"],
     requirePackageSignature,
     createdBy: ADMIN,
   });
@@ -416,6 +645,14 @@ async function issueValidationCredential(
 
 async function readFixture(): Promise<WorkerPackage> {
   return JSON.parse(await readFile(FIXTURE_URL, "utf8")) as WorkerPackage;
+}
+
+function reseal(
+  workerPackage: WorkerPackage,
+  change: (subject: Omit<WorkerPackage, "integrity">) => Omit<WorkerPackage, "integrity">,
+): WorkerPackage {
+  const { integrity: _integrity, ...subject } = workerPackage;
+  return sealWorkerPackage(change(subject));
 }
 
 function asPacketBenchPackage(legacy: WorkerPackage): WorkerPackage {

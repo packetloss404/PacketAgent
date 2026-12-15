@@ -99,6 +99,7 @@ test("serialized PacketADE handoff survives client disconnect and process recons
   const issued = await runtime.trust.issueCredential({
     workspaceId: scenario.workspaceId,
     subjectId: scenario.subjectId,
+    allowedCredentialRefs: ["vault:release-api"],
     allowedOperations: [
       "package.validate",
       "package.deploy",

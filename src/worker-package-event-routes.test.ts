@@ -316,6 +316,34 @@ test("event cursors are stream-bound and return a recoverable retention-window e
   assert.match(unauthorized.headers.get("www-authenticate") ?? "", /^Bearer /);
 });
 
+test("event streams are scoped to the Packet product that owns the deployment", async () => {
+  const harness = await createHarness();
+  const chat = await harness.trust.issueCredential({
+    workspaceId: "alpha",
+    product: "PacketChat",
+    subjectId: "packetchat:event-route-test",
+    allowedOperations: ["run.list_events", "run.ack_events"],
+    createdBy: { type: "user", id: "user_alpha" },
+  });
+  const all = await listAllDeploymentEvents(harness);
+  const first = all.events[0]!;
+  for (const path of [
+    `/worker-deployments/${harness.deploymentId}/events`,
+    `/worker-runs/${harness.runId}/events`,
+  ]) {
+    const response = await harness.routes.request(path, { headers: readHeaders(chat.token) });
+    assert.equal(response.status, 404, path);
+  }
+  const ack = await acknowledge(
+    { ...harness, token: chat.token },
+    first.id,
+    "chat-ack",
+    '"packet-product-event-cursor-0"',
+  );
+  assert.equal(ack.response.status, 404);
+  assert.equal(harness.data.packetProductEventAcknowledgements.length, 0);
+});
+
 interface EventPageBody {
   readonly events: PacketProductEventPage["events"];
 }
@@ -377,6 +405,7 @@ async function createHarness(
   const issued = await trust.issueCredential({
     workspaceId: "alpha",
     subjectId: "packetade:event-route-test",
+    allowedCredentialRefs: ["vault:release-api"],
     allowedOperations: [
       "package.validate",
       "package.deploy",

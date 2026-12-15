@@ -249,6 +249,36 @@ test("cross-workspace, unbound, and malformed responses fail closed", async () =
   assert.equal(harness.data.workerControlCommands.length, harness.baselineCommandCount);
 });
 
+test("another Packet product cannot list or answer this deployment's attention", async () => {
+  const harness = await createHarness();
+  const chat = await harness.trust.issueCredential({
+    workspaceId: "alpha",
+    product: "PacketChat",
+    subjectId: "packetchat:attention-test",
+    allowedOperations: ["attention.list", "attention.respond"],
+    createdBy: { type: "user", id: "user_alpha" },
+  });
+  const list = await harness.routes.request(
+    `/worker-deployments/${harness.deploymentId}/attention`,
+    { headers: readHeaders(chat.token) },
+  );
+  assert.equal(list.status, 404);
+  const approve = await respond(
+    harness,
+    "attention-1",
+    "approve_once",
+    harness.runRevision,
+    "chat-approve",
+    { token: chat.token },
+  );
+  assert.equal(approve.status, 404);
+  assert.equal(harness.data.workerControlCommands.length, harness.baselineCommandCount);
+  assert.equal(
+    harness.data.workerAttentionRequests.find((record) => record.id === "attention-1")?.status,
+    "open",
+  );
+});
+
 test("revoked credentials fail closed for both attention routes", async () => {
   const harness = await createHarness();
   await harness.trust.revokeCredential({
@@ -325,6 +355,7 @@ async function createHarness() {
     const issued = await trust.issueCredential({
       workspaceId: "alpha",
       subjectId: `packetade:attention-${operations.join("+")}`,
+      allowedCredentialRefs: ["vault:release-api"],
       allowedOperations: [...operations],
       createdBy: { type: "user", id: "user_alpha" },
     });
@@ -350,6 +381,7 @@ async function createHarness() {
   const setup = await trust.issueCredential({
     workspaceId: "alpha",
     subjectId: "packetade:attention-setup",
+    allowedCredentialRefs: ["vault:release-api"],
     allowedOperations: ["package.validate", "package.deploy", "deployment.activate"],
     createdBy: { type: "user", id: "user_alpha" },
   });
@@ -451,6 +483,7 @@ async function createHarness() {
   const routeCredential = await trust.issueCredential({
     workspaceId: "alpha",
     subjectId: "packetade:attention-test",
+    allowedCredentialRefs: ["vault:release-api"],
     allowedOperations: ["attention.list", "attention.respond"],
     createdBy: { type: "user", id: "user_alpha" },
   });

@@ -55,6 +55,7 @@ import {
 } from "../workers/package/trust.js";
 import {
   PACKET_PRODUCT_OPERATIONS,
+  isValidPacketProductCredentialRef,
   type PacketProductCredentialMetadata,
   type PacketProductOperation,
   type PacketProductSigningKeyRecord,
@@ -2690,6 +2691,11 @@ export interface PacketProductCredentialIssueOptions {
   readonly displayName?: string;
   readonly expiresAt?: string;
   readonly requirePackageSignature?: boolean;
+  /**
+   * Vault references packages accepted through this credential may bind.
+   * Omitted means none.
+   */
+  readonly allowedCredentialRefs?: readonly string[];
 }
 
 export interface PacketProductCredentialIssueResult {
@@ -2720,6 +2726,9 @@ export async function issuePacketProductCredential(
       options.operations && options.operations.length > 0
         ? options.operations
         : PACKET_PRODUCT_OPERATIONS,
+    ...(options.allowedCredentialRefs && options.allowedCredentialRefs.length > 0
+      ? { allowedCredentialRefs: options.allowedCredentialRefs }
+      : {}),
     ...(options.requirePackageSignature ? { requirePackageSignature: true } : {}),
     ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
     createdBy: { type: "system", id: "packetagent.db-cli" },
@@ -2746,10 +2755,14 @@ export function parsePacketProductCredentialIssueArgs(
   const subjectId = readFlagValue(args, "--subject");
   const displayName = readFlagValue(args, "--display-name");
   const expiresAt = readFlagValue(args, "--expires-at");
+  const credentialRefsCsv = readFlagValue(args, "--allowed-credential-refs");
   return {
     workspaceId,
     ...(product ? { product } : {}),
     ...(operationsCsv ? { operations: parsePacketProductOperationsCsv(operationsCsv) } : {}),
+    ...(credentialRefsCsv
+      ? { allowedCredentialRefs: parsePacketProductCredentialRefsCsv(credentialRefsCsv) }
+      : {}),
     ...(subjectId ? { subjectId } : {}),
     ...(displayName ? { displayName } : {}),
     ...(expiresAt ? { expiresAt } : {}),
@@ -2772,6 +2785,24 @@ export function parsePacketProductOperationsCsv(csv: string): readonly PacketPro
     );
   }
   return operations as PacketProductOperation[];
+}
+
+export function parsePacketProductCredentialRefsCsv(csv: string): readonly string[] {
+  const references = csv
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  const invalid = references.filter((reference) => !isValidPacketProductCredentialRef(reference));
+  if (references.length === 0 || invalid.length > 0) {
+    throw new Error(
+      "--allowed-credential-refs must be a comma-separated list of opaque vault:<name> references" +
+        (invalid.length > 0 ? ` (invalid: ${invalid.length})` : ""),
+    );
+  }
+  if (new Set(references).size !== references.length) {
+    throw new Error("--allowed-credential-refs must not repeat a reference");
+  }
+  return references;
 }
 
 function readFlagValue(args: readonly string[], flag: string): string | undefined {
@@ -2800,8 +2831,11 @@ function writePacketProductCredentialUsage(): void {
   console.error(
     "Usage: node --import tsx src/db/cli.ts packet-product-credential issue --workspace <id> " +
       "[--product PacketADE|PacketBench|PacketChat] [--operations <csv>] [--subject <id>] " +
-      "[--display-name <name>] [--expires-at <iso-timestamp>] [--require-signature]\n" +
+      "[--display-name <name>] [--expires-at <iso-timestamp>] [--require-signature] " +
+      "[--allowed-credential-refs <vault:a,vault:b>]\n" +
       `Supported operations (default: all): ${PACKET_PRODUCT_OPERATIONS.join(",")}\n` +
+      "Allowed credential refs (default: none) cap which vault: references deployed " +
+      "packages may declare; packages declaring any other reference are rejected.\n" +
       "Token prefixes: PacketADE->pkade, PacketBench->pkbench, PacketChat->pkchat. " +
       "The <prefix>.<credentialId>.<secret> token is printed exactly once; " +
       "PacketAgent stores only its digest.",
