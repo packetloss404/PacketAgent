@@ -240,9 +240,9 @@ combobox semantics.
 - **Image gate.** CI now builds the container and boots it as a non-root,
   read-only runtime until it reports ready.
 
-Results on the 0.2.0 release candidate: 1,888 API tests (1,885 passed, 3
+Results on the 0.2.0 release candidate: 1,890 API tests (1,887 passed, 3
 skipped live probes, 0 failed), 113 of 113 web tests, typecheck, lint and
-Prettier clean, `npm audit` 0. The suite grew by 120 API and 41 web tests.
+Prettier clean, `npm audit` 0. The suite grew by 122 API and 41 web tests.
 
 ## Deployment
 

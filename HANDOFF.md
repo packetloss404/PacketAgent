@@ -73,7 +73,7 @@ The highest-value known constraints, not automatic tasks, are:
 
 Run on the release candidate after all review fixes were merged: `npm run
 typecheck`, `npm run lint` and `npm run format:check` passed; `npm run
-test:api` ran 1,888 tests (1,885 passed, 3 intentionally skipped
+test:api` ran 1,890 tests (1,887 passed, 3 intentionally skipped
 live-interoperability probes, 0 failed); `npm run test:web` passed 113 of
 113; `npm run build:web` succeeded; `npm audit` and `npm audit --omit=dev`
 reported 0. The GitHub release records the final gates on the tagged commit.
