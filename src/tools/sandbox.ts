@@ -25,6 +25,18 @@ const DEFAULT_ALLOWLIST = [
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
+const DEFAULT_KILL_GRACE_MS = 2_000;
+
+/** Same opt-in the sandbox service uses before it runs anything on the host. */
+const HOST_EXECUTION_ENV = "PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX";
+
+function hostExecutionAllowedByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ["1", "true", "yes", "on"].includes(
+    String(env[HOST_EXECUTION_ENV] ?? "")
+      .trim()
+      .toLowerCase(),
+  );
+}
 
 function ensureArtifactDir(runId: string): string {
   const dir = resolvePath(ARTIFACT_ROOT, runId);
@@ -42,12 +54,21 @@ export interface SandboxOptions {
   allowedCommands?: string[];
   timeoutMs?: number;
   cwdAllowlist?: string[];
+  /**
+   * Allow the unisolated host path used when there is no Worker context.
+   * Defaults to PACKETAGENT_ALLOW_INSECURE_NATIVE_SANDBOX; otherwise commands
+   * without a Worker (which routes through the Docker sandbox) are refused.
+   */
+  allowHostExecution?: boolean;
+  /** Delay between SIGTERM and SIGKILL when a host command is stopped. */
+  killGraceMs?: number;
 }
 
 export function createSandboxedShellTool(options: SandboxOptions = {}): ToolDefinition {
   const allowed = new Set(options.allowedCommands ?? DEFAULT_ALLOWLIST);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const cwdAllow = options.cwdAllowlist ?? [PROJECT_ROOT, ARTIFACT_ROOT];
+  const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
 
   return {
     name: "run_command",
@@ -87,7 +108,7 @@ export function createSandboxedShellTool(options: SandboxOptions = {}): ToolDefi
         resources: [`command:${stringInput(input.command)}`, pathToFileURL(cwd).toString()],
       };
     }),
-    timeoutMs: timeoutMs + 1_000,
+    timeoutMs: timeoutMs + killGraceMs + 1_000,
     async handle(input, ctx) {
       const {
         command,
@@ -146,6 +167,12 @@ export function createSandboxedShellTool(options: SandboxOptions = {}): ToolDefi
       if (!cwdAllow.some((root) => isPathInside(root, resolvedCwd))) {
         return { ok: false, error: `cwd "${resolvedCwd}" is not inside the sandbox allowlist` };
       }
+      if (!(options.allowHostExecution ?? hostExecutionAllowedByEnv())) {
+        return {
+          ok: false,
+          error: `host command execution is disabled: run_command without a Worker runs unisolated on the host. Run it from a Worker (Docker sandbox), or set ${HOST_EXECUTION_ENV}=true only on a trusted development host.`,
+        };
+      }
       if (!existsSync(resolvedCwd)) {
         try {
           mkdirSync(resolvedCwd, { recursive: true });
@@ -178,24 +205,36 @@ export function createSandboxedShellTool(options: SandboxOptions = {}): ToolDefi
           windowsHide: true,
         });
 
-        const onAbort = () => {
+        let exited = false;
+        let killTimer: NodeJS.Timeout | null = null;
+        // SIGTERM first; escalate to SIGKILL if the process ignores it.
+        const stop = () => {
+          if (killed || exited) return;
           killed = true;
           try {
             child.kill("SIGTERM");
           } catch {
             /* ignore */
           }
+          killTimer = setTimeout(() => {
+            if (exited) return;
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              /* ignore */
+            }
+          }, killGraceMs);
+          killTimer.unref?.();
         };
-        ctx.signal.addEventListener("abort", onAbort, { once: true });
+        const settle = () => {
+          exited = true;
+          clearTimeout(timer);
+          if (killTimer) clearTimeout(killTimer);
+          ctx.signal.removeEventListener("abort", stop);
+        };
+        ctx.signal.addEventListener("abort", stop, { once: true });
 
-        const timer = setTimeout(() => {
-          killed = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            /* ignore */
-          }
-        }, timeoutMs);
+        const timer = setTimeout(stop, timeoutMs);
 
         child.stdout?.on("data", (chunk: Buffer) => {
           stdoutBytes += chunk.byteLength;
@@ -206,13 +245,11 @@ export function createSandboxedShellTool(options: SandboxOptions = {}): ToolDefi
           if (stderrBytes <= MAX_OUTPUT_BYTES) stderr += chunk.toString("utf8");
         });
         child.on("error", (error) => {
-          clearTimeout(timer);
-          ctx.signal.removeEventListener("abort", onAbort);
+          settle();
           resolve({ ok: false, error: `spawn failed: ${error.message}` });
         });
         child.on("close", (code, signal) => {
-          clearTimeout(timer);
-          ctx.signal.removeEventListener("abort", onAbort);
+          settle();
           const out = {
             command,
             args,
