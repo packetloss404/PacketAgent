@@ -29,8 +29,16 @@ export const INVITATION_RATE_LIMIT = {
 /**
  * Per-account limit on credential attempts, keyed by the submitted email only.
  * The IP+email bucket above stops one client hammering one account; this one
- * stops a spray of one account from many addresses. It is deliberately looser
- * so a third party cannot cheaply lock a legitimate user out.
+ * stops a spray of one account from many addresses.
+ *
+ * Trade-off: the bucket is counted before the password is checked and is not
+ * tied to the caller, so anyone who knows an address can exhaust it (100
+ * attempts per 15 minutes by default, reachable from a handful of client
+ * addresses) and block that account's sign-in, correct password included,
+ * until the window resets. Existing sessions are unaffected. The looser limit
+ * only raises the attacker's cost; it does not prevent this lockout. Operators
+ * who prefer availability over spray resistance can raise the limit through
+ * the environment variables below.
  */
 export const AUTH_ACCOUNT_RATE_LIMIT = {
   maxAttempts: 100,
