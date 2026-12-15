@@ -509,6 +509,98 @@ test("authenticated reads do not write the store until lastAccessedAt is stale (
   }
 });
 
+test("authenticated requests see membership changes committed by another process (sqlite)", async () => {
+  const previousStore = process.env.PACKETAGENT_STORE;
+  const previousDbPath = process.env.PACKETAGENT_DB_PATH;
+  const tempDir = mkdtempSync(join(tmpdir(), "packetagent-session-rbac-"));
+  const dbPath = join(tempDir, "packetagent.sqlite");
+
+  // Simulates another node sharing the database file: a raw connection that
+  // never goes through this process's store cache.
+  const otherProcessWrite = (sql: string, ...values: string[]) => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("pragma busy_timeout = 5000");
+      db.prepare(sql).run(...values);
+    } finally {
+      db.close();
+    }
+  };
+
+  try {
+    process.env.PACKETAGENT_STORE = "sqlite";
+    process.env.PACKETAGENT_DB_PATH = dbPath;
+    resetStoreForTests();
+    resetAppRouteSecurityForTests();
+    const app = createTestApp();
+
+    const loginResponse = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "alpha@packetagent.local", password: "demo12345" }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const cookie = cookieValue(loginResponse);
+
+    const sessionRole = async () => {
+      const response = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+      const body = (await response.json()) as {
+        authenticated?: boolean;
+        workspace?: { id: string; role?: string } | null;
+      };
+      return { status: response.status, body };
+    };
+
+    const before = await sessionRole();
+    assert.equal(before.status, 200);
+    assert.equal(before.body.authenticated, true);
+    const workspaceId = before.body.workspace?.id;
+    assert.ok(workspaceId);
+    const userId = loadStore().users.find((entry) => entry.email === "alpha@packetagent.local")?.id;
+    assert.ok(userId);
+    const membershipId = `${workspaceId}:${userId}`;
+    const priorRole = loadStore().memberships.find(
+      (entry) => entry.workspaceId === workspaceId && entry.userId === userId,
+    )?.role;
+    assert.ok(priorRole && priorRole !== "viewer");
+    // Warm the cache once more so the next request would be served from it.
+    assert.equal((await sessionRole()).status, 200);
+
+    // Role downgrade on "node A".
+    otherProcessWrite(
+      "update app_records set payload = json_set(payload, '$.role', 'viewer') where collection = 'memberships' and id = ?",
+      membershipId,
+    );
+    const downgraded = await sessionRole();
+    assert.equal(downgraded.status, 200);
+    assert.equal(
+      loadStore().memberships.find(
+        (entry) => entry.workspaceId === workspaceId && entry.userId === userId,
+      )?.role,
+      "viewer",
+      "the downgrade must be visible without a local write",
+    );
+    assert.equal(downgraded.body.workspace?.role, "viewer");
+
+    // Membership removal on "node A".
+    otherProcessWrite(
+      "delete from app_records where collection = 'memberships' and id = ?",
+      membershipId,
+    );
+    otherProcessWrite(
+      "delete from app_record_search where collection = 'memberships' and id = ?",
+      membershipId,
+    );
+    const removed = await sessionRole();
+    assert.notEqual(removed.status, 200, "a removed member must lose access on the next request");
+  } finally {
+    clearStoreCacheForTests();
+    restoreEnv("PACKETAGENT_STORE", previousStore);
+    restoreEnv("PACKETAGENT_DB_PATH", previousDbPath);
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 function rateLimitSqliteSnapshot(dbPath: string | undefined) {
   assert.ok(dbPath, "expected PACKETAGENT_DB_PATH");
   const db = new DatabaseSync(dbPath);
@@ -1814,3 +1906,36 @@ function restoreEnv(name: string, value: string | undefined) {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
 }
+
+test("sqlite session checks honor a mixed-case PACKETAGENT_STORE", async () => {
+  const previousStore = process.env.PACKETAGENT_STORE;
+  const previousDbPath = process.env.PACKETAGENT_DB_PATH;
+  const tempDir = mkdtempSync(join(tmpdir(), "packetagent-store-case-"));
+
+  try {
+    // resolvePacketAgentStoreMode trims and lower-cases; the indexed session
+    // read must agree, or every authenticated request returns 401.
+    process.env.PACKETAGENT_STORE = " SQLite ";
+    process.env.PACKETAGENT_DB_PATH = join(tempDir, "packetagent.sqlite");
+    resetStoreForTests();
+    resetAppRouteSecurityForTests();
+    const app = createTestApp();
+
+    const loginResponse = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "alpha@packetagent.local", password: "demo12345" }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const response = await app.request("/api/auth/session", {
+      headers: authHeaders(cookieValue(loginResponse)),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(((await response.json()) as { authenticated: boolean }).authenticated, true);
+  } finally {
+    clearStoreCacheForTests();
+    restoreEnv("PACKETAGENT_STORE", previousStore);
+    restoreEnv("PACKETAGENT_DB_PATH", previousDbPath);
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});

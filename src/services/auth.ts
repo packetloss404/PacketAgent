@@ -361,7 +361,10 @@ export async function restoreSessionAsync(c: Context): Promise<AuthenticatedCont
   // The managed document store may be shared by several processes; read it
   // through so a session revoked elsewhere is not honored from a stale cache.
   // SQLite resolves the session with an indexed read straight from the
-  // database, and JSON mode is single-process.
+  // database, and loadStoreAsync revalidates its SQLite cache against the
+  // database files, so the user, membership and role below reflect writes
+  // committed by other processes sharing the file (multi-node scheduler)
+  // without a write per request. JSON mode is single-process.
   if (usesManagedDatabaseStore()) clearStoreCache();
 
   const session = await findSessionByIdIndexedAsync(parsed.sessionId);
