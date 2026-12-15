@@ -891,3 +891,56 @@ test("authorAndValidateAppViaLLM: stops on repeated validation signature", async
     assert.equal(provider.calls.length, 4);
   });
 });
+
+test("authorAppViaLLM: write_file paths are normalized and the last write wins", async () => {
+  await withFakeAnthropicKey(async () => {
+    const plan = [{ path: "src/App.tsx", purpose: "root" }];
+    const provider = new MockProvider({
+      name: "anthropic",
+      turns: [
+        [
+          { delta: planJson(plan) },
+          { done: true, usage: { promptTokens: 1, completionTokens: 1, costUsd: 0 } },
+        ],
+        [
+          {
+            toolCall: {
+              id: "first",
+              name: "write_file",
+              input: { path: "./src/App.tsx", content: "// first\n" },
+            },
+          },
+          {
+            toolCall: {
+              id: "second",
+              name: "write_file",
+              input: { path: "src//App.tsx", content: "// second\n" },
+            },
+          },
+          {
+            toolCall: {
+              id: "windows",
+              name: "write_file",
+              input: { path: "src\\lib\\util.ts", content: "// util\n" },
+            },
+          },
+          { done: true, usage: { promptTokens: 1, completionTokens: 1, costUsd: 0 } },
+        ],
+      ],
+    });
+    const router = makeRouterWithProvider(provider);
+    const result = await authorAppViaLLM(
+      "build app",
+      { workspaceId: "w", preset: "fast", router, resolvePrompts: fixedPrompts },
+      () => {},
+    );
+    assert.ok(result);
+    assert.deepEqual(
+      result.files.map((file) => [file.path, file.content]),
+      [
+        ["src/App.tsx", "// second\n"],
+        ["src/lib/util.ts", "// util\n"],
+      ],
+    );
+  });
+});
