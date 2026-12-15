@@ -46,3 +46,33 @@ test("executeTool still returns the handler result when it finishes in time", as
   assert.equal(record.status, "ok");
   assert.deepEqual(record.output, { value: 1 });
 });
+
+test("a legacy mutating call that outlives its deadline reports an unknown outcome", async () => {
+  const record = await executeTool({
+    tool: { ...tool(() => new Promise(() => {})), side: "write" },
+    input: {},
+    context: { workspaceId: "w", userId: "u" },
+  });
+  assert.equal(record.status, "timeout");
+  assert.match(record.error ?? "", /may have occurred/);
+});
+
+test("a mutating handler that honours its abort keeps its own result", async () => {
+  const record = await executeTool({
+    tool: {
+      ...tool(
+        (_input, ctx) =>
+          new Promise((resolve) =>
+            ctx.signal.addEventListener("abort", () =>
+              resolve({ ok: false, output: null, error: "canceled before sending" }),
+            ),
+          ),
+      ),
+      side: "write",
+    },
+    input: {},
+    context: { workspaceId: "w", userId: "u" },
+  });
+  assert.equal(record.status, "error");
+  assert.equal(record.error, "canceled before sending");
+});

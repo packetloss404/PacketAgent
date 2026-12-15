@@ -7,6 +7,38 @@ import type { WorkerCapabilityEffect } from "../workers/types.js";
 import { authorizeRegisteredWorkerToolExecution } from "./execution-guard.js";
 import type { ToolCallRecord, ToolContext, ToolDefinition, ToolEffectDescriptor } from "./types.js";
 
+/**
+ * Thrown by {@link executeTool} for a Worker call to a mutating tool whose
+ * handler was still running when its deadline (plus the abort grace period)
+ * passed. The handler may still perform, or may already have performed, its
+ * side effect, so the call has no trustworthy result. Throwing (instead of
+ * returning a "timeout" record) keeps the Worker effect receipt "prepared":
+ * the effect coordinator never marks it completed, and a retry of the same
+ * action goes through the uncertain-effect path (quarantine for
+ * non-replayable effects, reconciliation or keyed replay otherwise) instead
+ * of re-issuing the mutation as if it had never happened.
+ */
+export class ToolOutcomeUncertainError extends Error {
+  constructor(
+    readonly toolName: string,
+    readonly timeoutMs: number,
+  ) {
+    super(
+      `tool "${toolName}" did not stop within ${ABORT_GRACE_MS}ms of its ${timeoutMs}ms deadline; ` +
+        "its side effect may have occurred and its outcome is unknown.",
+    );
+    this.name = "ToolOutcomeUncertainError";
+  }
+}
+
+/** The abort grace period expired while the handler was still running. */
+class ToolAbortGraceExpiredError extends Error {
+  constructor() {
+    super("tool aborted");
+    this.name = "ToolAbortGraceExpiredError";
+  }
+}
+
 export interface ExecuteToolParams {
   tool: ToolDefinition;
   input: Record<string, unknown>;
@@ -125,6 +157,31 @@ export async function executeTool({
     };
   } catch (error) {
     const aborted = internalCtrl.signal.aborted;
+    // Only a read-only call may be abandoned as a plain timeout while its
+    // handler is still running. A mutating handler that outlived the grace
+    // period may still be performing its effect.
+    const unsettledMutation =
+      error instanceof ToolAbortGraceExpiredError && toolCallMutates(tool, input, ctx);
+    if (unsettledMutation && ctx.worker) {
+      throw new ToolOutcomeUncertainError(tool.name, timeoutMs);
+    }
+    if (unsettledMutation) {
+      // Legacy (non-Worker) agent loop: there is no effect receipt to keep
+      // open, so report the timeout but tell the model the outcome is unknown
+      // rather than implying nothing happened.
+      return {
+        id,
+        toolName: tool.name,
+        input,
+        error:
+          `tool "${tool.name}" timed out after ${timeoutMs}ms and did not stop; its side effect ` +
+          "may have occurred. Verify the outcome before retrying.",
+        durationMs: Date.now() - t0,
+        startedAt,
+        completedAt: new Date().toISOString(),
+        status: "timeout",
+      };
+    }
     return {
       id,
       toolName: tool.name,
@@ -156,7 +213,7 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let graceTimer: NodeJS.Timeout | null = null;
     const onAbort = (): void => {
-      graceTimer = setTimeout(() => reject(new Error("tool aborted")), ABORT_GRACE_MS);
+      graceTimer = setTimeout(() => reject(new ToolAbortGraceExpiredError()), ABORT_GRACE_MS);
     };
     const finish = (): void => {
       signal.removeEventListener("abort", onAbort);
@@ -187,6 +244,33 @@ function describeToolEffect(
       operation: tool.name,
     }
   );
+}
+
+/**
+ * Whether a call may change external state. A Worker call uses the effect
+ * classification its policy was authorized with; otherwise the tool's own
+ * effect descriptor (or its declared side) decides.
+ */
+function toolCallMutates(
+  tool: ToolDefinition,
+  input: Record<string, unknown>,
+  ctx: ToolContext,
+): boolean {
+  const classification =
+    ctx.worker?.effect?.classification ?? safeDescribeToolEffect(tool, input).classification;
+  return classification !== "read_only";
+}
+
+function safeDescribeToolEffect(
+  tool: ToolDefinition,
+  input: Record<string, unknown>,
+): ToolEffectDescriptor {
+  try {
+    return describeToolEffect(tool, input);
+  } catch {
+    // A descriptor that cannot describe this input fails closed as a mutation.
+    return { classification: "non_replayable_mutation", operation: tool.name };
+  }
 }
 
 function toolCapabilityEffect(tool: ToolDefinition): WorkerCapabilityEffect {
