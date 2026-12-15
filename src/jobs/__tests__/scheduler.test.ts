@@ -374,6 +374,68 @@ test("cron job re-enqueues itself after success", async () => {
   assert.ok(cronJobs.some((j) => j.status === "queued"));
 });
 
+test("cron job re-enqueues its next occurrence after a terminal failure", async () => {
+  resetStoreForTests();
+  const scheduler = new JobScheduler({ pollIntervalMs: 30 });
+  scheduler.register({
+    type: "test.cron-fail",
+    async handle() {
+      throw new Error("occurrence failed");
+    },
+  });
+  const job = enqueueJob({
+    workspaceId: "alpha",
+    type: "test.cron-fail",
+    cron: "*/5 * * * *",
+    maxAttempts: 1,
+  });
+  scheduler.start();
+  for (let i = 0; i < 50; i++) {
+    if (findJob(job.id)?.status === "failed") break;
+    await wait(30);
+  }
+  await scheduler.stop();
+  const cronJobs = listJobs("alpha").filter((j) => j.type === "test.cron-fail");
+  assert.equal(findJob(job.id)?.status, "failed");
+  const next = cronJobs.find((j) => j.id !== job.id);
+  assert.equal(next?.status, "queued");
+  assert.equal(next?.cron, "*/5 * * * *");
+  assert.ok(Date.parse(next!.scheduledAt) > Date.now());
+});
+
+test("an explicitly canceled cron job does not re-enqueue", async () => {
+  resetStoreForTests();
+  const scheduler = new JobScheduler({ pollIntervalMs: 30, cancelWatchMs: 10 });
+  scheduler.register({
+    type: "test.cron-cancel",
+    async handle(_job, ctx) {
+      await new Promise<void>((resolve) => {
+        ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      throw new Error("aborted by operator");
+    },
+  });
+  const job = enqueueJob({
+    workspaceId: "alpha",
+    type: "test.cron-cancel",
+    cron: "*/5 * * * *",
+    maxAttempts: 1,
+  });
+  scheduler.start();
+  for (let i = 0; i < 50; i++) {
+    if (findJob(job.id)?.status === "running") break;
+    await wait(10);
+  }
+  await defaultJobSchedulerStorage.cancelJob("alpha", job.id);
+  for (let i = 0; i < 50; i++) {
+    if (findJob(job.id)?.status === "canceled") break;
+    await wait(20);
+  }
+  await scheduler.stop();
+  assert.equal(findJob(job.id)?.status, "canceled");
+  assert.equal(listJobs("alpha").filter((j) => j.type === "test.cron-cancel").length, 1);
+});
+
 test("scheduled agents do not maintain legacy agent.run recurrence jobs", () => {
   resetStoreForTests();
   const auth = login({ email: "alpha@packetagent.local", password: "demo12345" });

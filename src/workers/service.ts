@@ -30,7 +30,9 @@ import {
   type WorkerVersion,
   type WorkerVersionContent,
 } from "./types.js";
+import { findActiveWorkerWebhookRefOwners, type WorkerWebhookRefOwner } from "./adapters.js";
 import {
+  assertAdmissibleWorkerVersionContent,
   assertValidWorkerDefinition,
   assertValidWorkerDeployment,
   assertValidWorkerVersion,
@@ -117,6 +119,15 @@ export interface WorkerDefinitionDetail {
 
 export interface WorkerLifecycleServiceDependencies {
   readonly repository?: WorkerRepository;
+  /**
+   * Finds active deployments in any workspace that use the given webhook
+   * references. Defaults to a global store scan when the default repository is
+   * used; an injected repository without a finder skips the cross-workspace
+   * check (test isolation).
+   */
+  readonly findActiveWebhookRefOwners?: (
+    webhookRefs: readonly string[],
+  ) => Promise<readonly WorkerWebhookRefOwner[]>;
   readonly now?: () => Date;
   readonly id?: (
     kind: "definition" | "version" | "deployment" | "rollout" | "receipt" | "event",
@@ -158,6 +169,45 @@ export function createWorkerLifecycleService(
   const repository = dependencies.repository ?? createWorkerRepository();
   const now = dependencies.now ?? (() => new Date());
   const id = dependencies.id ?? defaultId;
+  const findWebhookRefOwners =
+    dependencies.findActiveWebhookRefOwners ??
+    (dependencies.repository
+      ? undefined
+      : (webhookRefs: readonly string[]) => findActiveWorkerWebhookRefOwners(webhookRefs));
+  const assertWebhookRefsUnclaimed = async (
+    workspaceId: string,
+    workerDefinitionId: string,
+    version: WorkerVersion | null,
+  ): Promise<void> => {
+    if (!findWebhookRefOwners || !version) return;
+    const refs = enabledWebhookRefs(version);
+    if (refs.length === 0) return;
+    const owners = await findWebhookRefOwners(refs);
+    const conflict = owners.find(
+      (owner) =>
+        owner.workspaceId !== workspaceId || owner.workerDefinitionId !== workerDefinitionId,
+    );
+    if (conflict) {
+      throw new WorkerLifecycleError(
+        "conflict",
+        "A webhook reference of this WorkerVersion is already used by another active deployment.",
+      );
+    }
+  };
+  const assertDeploymentWebhookRefsUnclaimed = async (
+    workspaceId: string,
+    workerDeploymentId: string,
+    targetWorkerVersionId?: string,
+  ): Promise<void> => {
+    if (!findWebhookRefOwners) return;
+    const deployment = await repository.findDeployment(workspaceId, workerDeploymentId);
+    if (!deployment) return;
+    const version = await repository.findVersion(
+      workspaceId,
+      targetWorkerVersionId ?? deployment.workerVersionId,
+    );
+    await assertWebhookRefsUnclaimed(workspaceId, deployment.workerDefinitionId, version);
+  };
 
   return {
     listDefinitions(workspaceId) {
@@ -223,6 +273,7 @@ export function createWorkerLifecycleService(
             createdAt: timestamp,
             updatedAt: timestamp,
           };
+          assertAdmissibleWorkerVersionContent(input.content);
           const version: WorkerVersion = {
             schemaVersion: WORKER_CONTRACT_SCHEMA_VERSION,
             id: input.versionId ?? id("version"),
@@ -319,6 +370,7 @@ export function createWorkerLifecycleService(
               "conflict",
               "A retired WorkerDefinition cannot receive a new version.",
             );
+          assertAdmissibleWorkerVersionContent(input.content);
           const version: WorkerVersion = {
             schemaVersion: WORKER_CONTRACT_SCHEMA_VERSION,
             id: input.versionId ?? id("version"),
@@ -373,6 +425,7 @@ export function createWorkerLifecycleService(
               "A deployment-bound WorkerVersion cannot be edited.",
             );
           }
+          assertAdmissibleWorkerVersionContent(input.content);
           const version: WorkerVersion = {
             ...previous,
             content: input.content,
@@ -483,22 +536,34 @@ export function createWorkerLifecycleService(
         true,
       );
     },
-    activate(input) {
+    async activate(input) {
+      await assertDeploymentWebhookRefsUnclaimed(input.workspaceId, input.workerDeploymentId);
       return transitionDeployment(repository, now, id, input, "deployment.activate", "active");
     },
     pause(input) {
       return transitionDeployment(repository, now, id, input, "deployment.pause", "paused");
     },
-    resume(input) {
+    async resume(input) {
+      await assertDeploymentWebhookRefsUnclaimed(input.workspaceId, input.workerDeploymentId);
       return transitionDeployment(repository, now, id, input, "deployment.resume", "active");
     },
     retireDeployment(input) {
       return transitionDeployment(repository, now, id, input, "deployment.retire", "retired");
     },
-    updateDeployment(input) {
+    async updateDeployment(input) {
+      await assertDeploymentWebhookRefsUnclaimed(
+        input.workspaceId,
+        input.workerDeploymentId,
+        input.targetWorkerVersionId,
+      );
       return rolloutDeployment(repository, now, id, input, "update");
     },
-    rollback(input) {
+    async rollback(input) {
+      await assertDeploymentWebhookRefsUnclaimed(
+        input.workspaceId,
+        input.workerDeploymentId,
+        input.targetWorkerVersionId,
+      );
       return rolloutDeployment(repository, now, id, input, "rollback");
     },
     retireDefinition(input) {
@@ -554,6 +619,16 @@ export function createWorkerLifecycleService(
   };
 }
 
+function enabledWebhookRefs(version: WorkerVersion): string[] {
+  return [
+    ...new Set(
+      version.content.triggers.flatMap((trigger) =>
+        trigger.kind === "webhook" && trigger.enabled ? [trigger.webhookRef] : [],
+      ),
+    ),
+  ];
+}
+
 function changeVersionStatus(
   repository: WorkerRepository,
   now: () => Date,
@@ -576,6 +651,7 @@ function changeVersionStatus(
     (transaction, timestamp) => {
       const previous = requireVersion(transaction, input.workerVersionId);
       assertExpectedDigest(previous, input.expectedContentDigest);
+      if (status === "validated") assertAdmissibleWorkerVersionContent(previous.content);
       const version: WorkerVersion = {
         ...previous,
         status,

@@ -28,7 +28,7 @@ test("webhook, queue, cron, and alert adapters preserve upstream delivery identi
 
   await activateWorkerWebhookDelivery(
     {
-      webhookRef: "hook:opaque-1",
+      webhookRef: "hook:opaque-1-AbCdEfGhIjKlMnOpQrSt",
       deliveryId: "webhook-delivery-1",
       occurredAt: TEST_NOW,
       payload: { value: "webhook" },
@@ -169,7 +169,7 @@ test("every source adapter replays through the common inbox without creating ano
   const webhook = () =>
     activateWorkerWebhookDelivery(
       {
-        webhookRef: "hook:opaque-1",
+        webhookRef: "hook:opaque-1-AbCdEfGhIjKlMnOpQrSt",
         deliveryId: "webhook-replay",
         payload: { value: "webhook" },
       },
@@ -238,7 +238,7 @@ function activeAdapterData(): PacketAgentData {
         enabled: true,
         adapter: "http",
         eventType: "test",
-        webhookRef: "hook:opaque-1",
+        webhookRef: "hook:opaque-1-AbCdEfGhIjKlMnOpQrSt",
       },
       {
         id: "queue",

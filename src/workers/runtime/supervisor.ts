@@ -22,13 +22,22 @@ import { restoreWorkerSupervisorState, snapshotWorkerSupervisorState } from "./c
 import { WorkerEffectInterruptionError, WorkerUnsafeReplayError } from "../effects.js";
 import { WorkerLifecycleError } from "../errors.js";
 import { resolveWorkerRollingBudgetPolicy } from "../budget-types.js";
-import { WorkerRollingBudgetExceededError } from "../rolling-budget.js";
+import {
+  isDeferrableWorkerRollingBudgetDenial,
+  WorkerRollingBudgetExceededError,
+} from "../rolling-budget.js";
+import { redactedErrorMessage } from "../../security/redaction.js";
 import type { ToolPolicyDecision, WorkerToolApprovalEvidence } from "../../tools/types.js";
 
 export const WORKER_SCHEDULER_SHUTDOWN_REASON = "packetagent.scheduler_shutdown";
 export const WORKER_OPERATOR_CANCEL_REASON = "packetagent.operator_cancelled";
 /** A pending operation renews its lease this many times per lease TTL. */
 const LEASE_HEARTBEATS_PER_TTL = 3;
+/**
+ * Floor for the wait after a rolling-budget reservation is deferred because
+ * other runs hold outstanding (unsettled) reservations.
+ */
+const ROLLING_BUDGET_DEFERRAL_MIN_MS = 100;
 const WORKER_TOOL_ACTOR = {
   type: "system" as const,
   id: "packetagent.worker-supervisor",
@@ -92,6 +101,50 @@ class WorkerPerRunProviderBudgetExceededError extends Error {
   }
 }
 
+/**
+ * The rolling budget could not reserve the call's worst-case cost only because
+ * other runs hold outstanding reservations; settled spend alone still leaves
+ * room. The call is retried after a backoff instead of ending the run.
+ */
+class WorkerRollingBudgetDeferredError extends Error {
+  readonly scope: "workspace" | "deployment";
+
+  constructor(scope: "workspace" | "deployment") {
+    super(`Worker ${scope} rolling budget is temporarily held by outstanding reservations.`);
+    this.name = "WorkerRollingBudgetDeferredError";
+    this.scope = scope;
+  }
+}
+
+/**
+ * Derives the run-unique action id for a provider tool call. Provider tool-call
+ * ids are only unique within one response (Ollama numbers them per response), so
+ * the iteration and plan position make the id safe for receipts, approvals, and
+ * checkpoint action ledgers.
+ */
+export function workerRunActionId(
+  iteration: number,
+  index: number,
+  providerToolCallId: string,
+): string {
+  return `${iteration}:${index}:${providerToolCallId}`;
+}
+
+export function assignWorkerRunActionIds(
+  result: WorkerRuntimeProviderResult,
+  iteration: number,
+): WorkerRuntimeProviderResult {
+  return {
+    ...result,
+    toolCalls: result.toolCalls.map((call, index) => ({
+      id: workerRunActionId(iteration, index, call.id),
+      name: call.name,
+      input: call.input,
+      providerToolCallId: call.id,
+    })),
+  };
+}
+
 class WorkerCheckpointPersistenceError extends Error {
   constructor(readonly cause: unknown) {
     super(
@@ -128,10 +181,9 @@ export async function runWorkerSupervisor(
       retry.maxAttempts,
     ),
   };
-  let state = context.checkpoint
-    ? restoreWorkerSupervisorState(context.checkpoint, context.run.budgetUsage, limits)
-    : initialWorkerSupervisorState(context.run.budgetUsage, limits);
+  let state = initialWorkerSupervisorState(context.run.budgetUsage, limits);
   let lease = input.lease;
+  let rollingBudgetDeferrals = 0;
   let runRevision = context.run.revision;
   let checkpointSequence = context.checkpoint?.sequence ?? -1;
   const monotonicStartedAt = ports.clock.monotonicMs();
@@ -443,8 +495,80 @@ export async function runWorkerSupervisor(
     return false;
   };
 
+  /**
+   * A bounded await hit its elapsed-time deadline. The clock-driven deadline is
+   * authoritative even if the monotonic observation lags it slightly, so a
+   * non-terminal run ends on the elapsed-time bound instead of looping.
+   */
+  const applyAwaitDeadline = (): void => {
+    observeElapsed();
+    if (!state.terminal) {
+      state = reduceWorkerSupervisor(state, { type: "bound.reached", reason: "elapsed_time" });
+    }
+  };
+
+  /**
+   * Waits out a rolling-budget deferral without consuming the failure budget.
+   * The elapsed-time bound still caps how long a run can keep deferring.
+   */
+  const deferForRollingBudget = async (
+    error: WorkerRollingBudgetDeferredError,
+    phase: "plan" | "evaluate",
+  ): Promise<void> => {
+    rollingBudgetDeferrals += 1;
+    const backoffMs = Math.max(
+      ROLLING_BUDGET_DEFERRAL_MIN_MS,
+      retryBackoffMs(retry, rollingBudgetDeferrals),
+    );
+    await emit("worker.budget.deferred", "Worker provider call deferred by the rolling budget.", {
+      phase,
+      scope: error.scope,
+      deferrals: rollingBudgetDeferrals,
+      backoffMs,
+    });
+    if (state.terminal) return;
+    await awaitBounded((operationSignal) => ports.clock.sleep(backoffMs, operationSignal));
+  };
+
+  /** Journals a provider call whose cost could not be priced and was charged in full. */
+  const recordUnpricedCost = async (
+    result: WorkerRuntimeProviderResult,
+    phase: "plan" | "evaluate",
+  ): Promise<void> => {
+    if (result.usage.costUnknown !== true) return;
+    await emit(
+      "worker.provider.cost_unpriced",
+      "Worker provider call could not be priced; its full reservation was charged.",
+      {
+        ...(result.providerCallId ? { providerCallId: result.providerCallId } : {}),
+        phase,
+        provider: result.provider,
+        model: result.model,
+        chargedCostUsd: result.usage.costUsd,
+      },
+    );
+  };
+
   try {
-    await emit("worker.run.started", "Worker supervisor started.");
+    if (context.checkpoint) {
+      try {
+        state = restoreWorkerSupervisorState(context.checkpoint, context.run.budgetUsage, limits);
+      } catch (error) {
+        // A checkpoint that cannot be restored can never be resumed safely;
+        // quarantine instead of escaping and being retried forever.
+        const message = redactedErrorMessage(error);
+        await emit(
+          "worker.checkpoint.restore_failed",
+          "Worker checkpoint could not be restored; the run is quarantined.",
+          { checkpointId: context.checkpoint.id },
+        );
+        state = reduceWorkerSupervisor(state, {
+          type: "quarantined",
+          error: `Worker checkpoint could not be restored: ${message}`,
+        });
+      }
+    }
+    if (!state.terminal) await emit("worker.run.started", "Worker supervisor started.");
     if (input.startupError) {
       while (!state.terminal) {
         state = reduceWorkerSupervisor(state, {
@@ -465,15 +589,21 @@ export async function runWorkerSupervisor(
           await persistState();
         }
         try {
-          const result = await callProvider(
-            ports,
-            context,
-            state,
-            lease.fencingToken,
-            "plan",
-            signal,
-            awaitBounded,
+          const result = assignWorkerRunActionIds(
+            await callProvider(
+              ports,
+              context,
+              state,
+              lease.fencingToken,
+              "plan",
+              signal,
+              awaitBounded,
+            ),
+            state.cursor.iteration,
           );
+          rollingBudgetDeferrals = 0;
+          await recordUnpricedCost(result, "plan");
+          if (state.terminal) continue;
           state = reduceWorkerSupervisor(state, {
             type: "provider.plan_succeeded",
             result,
@@ -487,6 +617,7 @@ export async function runWorkerSupervisor(
             promptTokens: result.usage.promptTokens,
             completionTokens: result.usage.completionTokens,
             costUsd: result.usage.costUsd,
+            ...(result.usage.costUnknown === true ? { costUnknown: true } : {}),
           });
           await emit("worker.phase.planned", "Worker planning phase completed.", {
             iteration: state.cursor.iteration,
@@ -510,11 +641,16 @@ export async function runWorkerSupervisor(
             continue;
           }
           if (applyBudgetExhaustion(error)) continue;
+          if (error instanceof WorkerRollingBudgetDeferredError) {
+            await deferForRollingBudget(error, "plan");
+            continue;
+          }
           if (error instanceof WorkerAwaitDeadlineError) {
-            observeElapsed();
+            applyAwaitDeadline();
           } else {
             await emitProviderFailure(error);
             if (error instanceof WorkerProviderPhaseError) {
+              await recordUnpricedCost(error.result, "plan");
               state = reduceWorkerSupervisor(state, {
                 type: "provider.evaluation_charged",
                 result: error.result,
@@ -686,7 +822,7 @@ export async function runWorkerSupervisor(
           }
           if (applyBudgetExhaustion(error)) continue;
           if (error instanceof WorkerAwaitDeadlineError) {
-            observeElapsed();
+            applyAwaitDeadline();
           } else {
             if (error instanceof WorkerProviderPhaseError) {
               state = reduceWorkerSupervisor(state, {
@@ -717,9 +853,21 @@ export async function runWorkerSupervisor(
             signal,
             awaitBounded,
           );
+          rollingBudgetDeferrals = 0;
+          await recordUnpricedCost(result, "evaluate");
+          if (state.terminal) continue;
+          // Parse before applying the cost bound: the call is already paid for,
+          // so a matched exit evaluation completes even when its cost lands on
+          // (or past) the per-run provider-cost cap.
+          const evaluation = parseWorkerEvaluation(
+            result.content,
+            context.version.content.exitPredicates,
+            state.cursor.iteration,
+          );
           state = reduceWorkerSupervisor(state, {
             type: "provider.evaluation_charged",
             result,
+            ...(evaluation?.matched ? { matchedEvaluation: true } : {}),
           });
           if (state.terminal) continue;
           await emit("worker.provider.completed", "Worker provider evaluation call completed.", {
@@ -730,12 +878,8 @@ export async function runWorkerSupervisor(
             promptTokens: result.usage.promptTokens,
             completionTokens: result.usage.completionTokens,
             costUsd: result.usage.costUsd,
+            ...(result.usage.costUnknown === true ? { costUnknown: true } : {}),
           });
-          const evaluation = parseWorkerEvaluation(
-            result.content,
-            context.version.content.exitPredicates,
-            state.cursor.iteration,
-          );
           if (!evaluation) {
             await failPhase(
               new Error("Provider returned an invalid or undeclared Worker exit evaluation."),
@@ -770,9 +914,23 @@ export async function runWorkerSupervisor(
             throw error;
           }
           if (applyBudgetExhaustion(error)) continue;
-          if (error instanceof WorkerAwaitDeadlineError) observeElapsed();
+          if (error instanceof WorkerRollingBudgetDeferredError) {
+            await deferForRollingBudget(error, "evaluate");
+            continue;
+          }
+          if (error instanceof WorkerAwaitDeadlineError) applyAwaitDeadline();
           else {
             await emitProviderFailure(error);
+            if (error instanceof WorkerProviderPhaseError) {
+              // An unusable evaluation result was still billed: charge the
+              // per-run budget exactly as the planning path does.
+              await recordUnpricedCost(error.result, "evaluate");
+              state = reduceWorkerSupervisor(state, {
+                type: "provider.evaluation_charged",
+                result: error.result,
+              });
+              if (state.terminal) continue;
+            }
             await failPhase(error);
           }
         }
@@ -797,7 +955,7 @@ export async function runWorkerSupervisor(
           ) {
             throw error;
           }
-          if (error instanceof WorkerAwaitDeadlineError) observeElapsed();
+          if (error instanceof WorkerAwaitDeadlineError) applyAwaitDeadline();
           else await failPhase(error);
         }
         continue;
@@ -823,18 +981,14 @@ export async function runWorkerSupervisor(
       throw error;
     }
     if (error instanceof WorkerAwaitDeadlineError) {
-      observeElapsed();
+      applyAwaitDeadline();
     } else if (!state.terminal) {
-      state = reduceWorkerSupervisor(state, {
-        type: "phase.failed",
-        error: error instanceof Error ? error.message : String(error),
-      });
-      while (!state.terminal) {
-        state = reduceWorkerSupervisor(state, {
-          type: "phase.failed",
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      // An unclassified error outside a phase (for example a transient store
+      // failure while refreshing control state or renewing the lease) says
+      // nothing about the Worker's own progress. Escape so the execution job
+      // retries from the durable checkpoint under the scheduler's bounded
+      // attempts, instead of forcing a healthy run to failure_limit.
+      throw error;
     }
   }
 
@@ -913,10 +1067,14 @@ async function callProvider(
     now: ports.clock.now(),
   });
   if (!reservationResult.allowed) {
-    throw new WorkerRollingBudgetExceededError(
-      "provider_cost_usd",
-      reservationResult.code === "workspace_limit" ? "workspace" : "deployment",
-    );
+    const scope = reservationResult.code === "workspace_limit" ? "workspace" : "deployment";
+    // Each call reserves the run's whole remaining cost, so concurrent runs can
+    // be denied by one another's outstanding reservations even though settled
+    // spend leaves room. That is contention, not exhaustion: defer and retry.
+    if (isDeferrableWorkerRollingBudgetDenial(reservationResult)) {
+      throw new WorkerRollingBudgetDeferredError(scope);
+    }
+    throw new WorkerRollingBudgetExceededError("provider_cost_usd", scope);
   }
   const request = providerRequest(context, state, phase, parentSignal, ports);
   let result: WorkerRuntimeProviderResult;
@@ -939,6 +1097,15 @@ async function callProvider(
       throw error;
     }
     throw new WorkerProviderInvocationError(phase, request.providerCallId, error);
+  }
+  // An unpriced call (costUnknown) fails closed: it is settled and charged at
+  // the full worst-case reservation so an unpriced model cannot bypass the
+  // per-run or rolling cost budgets.
+  if (result.usage.costUnknown === true) {
+    result = {
+      ...result,
+      usage: { ...result.usage, costUsd: reservableAmount, costUnknown: true },
+    };
   }
   await ports.budgets.settle({
     workspaceId: context.run.workspaceId,

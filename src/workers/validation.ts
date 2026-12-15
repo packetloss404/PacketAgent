@@ -1484,6 +1484,78 @@ function assertValidation<T>(
   if (!result.ok) throw new WorkerContractValidationError(recordName, result.issues);
 }
 
+/**
+ * Largest delay a Node timer honours (2^31-1 ms, about 24.8 days); larger
+ * setTimeout delays are clamped to 1 ms. New Worker policies stay within it.
+ */
+export const WORKER_MAX_TIMER_MS = 2_147_483_647;
+
+/** Minimum unguessable tail for a new public Worker webhook reference. */
+export const WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS = 24;
+const WORKER_WEBHOOK_REF_PATTERN = new RegExp(
+  `^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,31}:)?[A-Za-z0-9_-]{${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS},128}$`,
+);
+const LEGACY_AGENT_WEBHOOK_REF_PATTERN = /^legacy-agent:.+:(?:[0-9a-f]{32}|disabled)$/;
+
+/**
+ * Whether a webhook reference is acceptable for newly authored content. The
+ * reference is the only credential on the public webhook route, so it must
+ * carry an unguessable tail. Projected legacy Agent references are exempt:
+ * they are derived from the Agent's secret token and re-verified on delivery.
+ */
+export function isAdmissibleWorkerWebhookRef(webhookRef: string): boolean {
+  return (
+    WORKER_WEBHOOK_REF_PATTERN.test(webhookRef) || LEGACY_AGENT_WEBHOOK_REF_PATTERN.test(webhookRef)
+  );
+}
+
+/**
+ * Admission rules for newly created, edited, or validated WorkerVersion
+ * content. They are deliberately separate from structural validation so that
+ * already-persisted records that predate these rules still load.
+ */
+export function validateWorkerVersionContentAdmission(
+  content: WorkerVersionContent,
+  path = "$",
+): readonly WorkerContractIssue[] {
+  const issues: IssueCollector = [];
+  const budgets = content.policy?.budgets;
+  if (budgets && budgets.maxElapsedMs > WORKER_MAX_TIMER_MS) {
+    issue(
+      issues,
+      `${path}.policy.budgets.maxElapsedMs`,
+      "number.timer_maximum",
+      `must be at most ${WORKER_MAX_TIMER_MS}`,
+    );
+  }
+  const retry = content.policy?.retry;
+  if (retry && retry.maxBackoffMs > WORKER_MAX_TIMER_MS) {
+    issue(
+      issues,
+      `${path}.policy.retry.maxBackoffMs`,
+      "number.timer_maximum",
+      `must be at most ${WORKER_MAX_TIMER_MS}`,
+    );
+  }
+  (content.triggers ?? []).forEach((trigger, index) => {
+    if (trigger.kind !== "webhook") return;
+    if (!isAdmissibleWorkerWebhookRef(trigger.webhookRef)) {
+      issue(
+        issues,
+        `${path}.triggers[${index}].webhookRef`,
+        "trigger.webhook_ref_entropy",
+        `must be an optional "prefix:" followed by at least ${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS} characters of [A-Za-z0-9_-]`,
+      );
+    }
+  });
+  return issues;
+}
+
+export function assertAdmissibleWorkerVersionContent(content: WorkerVersionContent): void {
+  const issues = validateWorkerVersionContentAdmission(content);
+  if (issues.length > 0) throw new WorkerContractValidationError("WorkerVersionContent", issues);
+}
+
 export function assertValidWorkerDefinition(value: unknown): asserts value is WorkerDefinition {
   assertValidation("WorkerDefinition", validateWorkerDefinition(value));
 }
