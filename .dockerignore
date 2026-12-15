@@ -10,3 +10,10 @@ coverage
 .env
 .env.*
 !.env.example
+dist
+tmp
+exports
+output
+.claude
+*.sqlite
+*.sqlite-*

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSeedStore, type PacketAgentData } from "../../packetagent-store.js";
 import { WorkerLifecycleError } from "../errors.js";
+import { findActiveWorkerWebhookRefOwners } from "../adapters.js";
 import { createWorkerRepository } from "../repository.js";
 import { createWorkerLifecycleService, type WorkerCommandContext } from "../service.js";
 import type { WorkerSourceProvenance, WorkerVersionContent } from "../types.js";
@@ -389,6 +390,127 @@ test("repository reads are workspace scoped", async () => {
   );
 });
 
+const SHARED_WEBHOOK_REF = "hook:orders-AbCdEfGhIjKlMnOpQrStUv";
+
+function webhookContent(webhookRef: string): WorkerVersionContent {
+  const base = content();
+  return content({
+    triggers: [
+      ...base.triggers,
+      {
+        id: "orders-webhook",
+        kind: "webhook",
+        enabled: true,
+        adapter: "http",
+        eventType: "orders.created",
+        webhookRef,
+      },
+    ],
+  });
+}
+
+async function activateWebhookWorker(
+  harness: Harness,
+  workspaceId: string,
+  suffix: string,
+  webhookRef: string,
+) {
+  const ctx = (key: string): WorkerCommandContext => ({
+    workspaceId,
+    actor: ACTOR,
+    idempotencyKey: `${key}-${suffix}`,
+  });
+  const created = await harness.service.createDefinition({
+    ...ctx("definition"),
+    definitionId: `worker-${suffix}`,
+    versionId: `version-${suffix}`,
+    name: `Webhook worker ${suffix}`,
+    description: "Receives order webhooks within explicit bounds.",
+    content: webhookContent(webhookRef),
+    source: SOURCE,
+  });
+  const validated = await harness.service.validateVersion({
+    ...ctx("validate"),
+    workerVersionId: created.version!.id,
+    expectedContentDigest: created.version!.contentDigest,
+  });
+  const draft = await harness.service.createDeployment({
+    ...ctx("deployment-create"),
+    deploymentId: `deployment-${suffix}`,
+    workerVersionId: validated.version!.id,
+  });
+  const valid = await harness.service.validateDeployment({
+    ...ctx("deployment-validate"),
+    workerDeploymentId: draft.deployment!.id,
+    expectedRevision: draft.deployment!.revision,
+  });
+  const deployed = await harness.service.deploy({
+    ...ctx("deployment-deploy"),
+    workerDeploymentId: valid.deployment!.id,
+    expectedRevision: valid.deployment!.revision,
+  });
+  return harness.service.activate({
+    ...ctx("deployment-activate"),
+    workerDeploymentId: deployed.deployment!.id,
+    expectedRevision: deployed.deployment!.revision,
+  });
+}
+
+test("activation rejects a webhook reference already active in another workspace", async () => {
+  const harness = createHarness();
+  const first = await activateWebhookWorker(harness, "alpha", "alpha-orders", SHARED_WEBHOOK_REF);
+  assert.equal(first.deployment?.status, "active");
+
+  await assert.rejects(
+    activateWebhookWorker(harness, "beta", "beta-orders", SHARED_WEBHOOK_REF),
+    (error: unknown) => error instanceof WorkerLifecycleError && error.code === "conflict",
+  );
+  const replay = await harness.service.activate({
+    workspaceId: "alpha",
+    actor: ACTOR,
+    idempotencyKey: "deployment-activate-alpha-orders",
+    workerDeploymentId: "deployment-alpha-orders",
+    expectedRevision: first.deployment!.revision - 1,
+  });
+  assert.equal(replay.deployment?.status, "active");
+});
+
+test("new versions require an unguessable webhook reference and bounded timers", async () => {
+  const harness = createHarness();
+  await assert.rejects(
+    harness.service.createDefinition({
+      ...command("short-webhook"),
+      name: "Guessable webhook",
+      description: "Uses a short webhook reference.",
+      content: webhookContent("hook:orders"),
+      source: SOURCE,
+    }),
+    (error: unknown) =>
+      error instanceof WorkerLifecycleError &&
+      error.code === "invalid_input" &&
+      /webhookRef/.test(error.message),
+  );
+  const base = content();
+  await assert.rejects(
+    harness.service.createDefinition({
+      ...command("unbounded-timer"),
+      name: "Unbounded timer",
+      description: "Uses an elapsed budget beyond the timer ceiling.",
+      content: content({
+        policy: {
+          ...base.policy,
+          budgets: { ...base.policy.budgets, maxElapsedMs: 2 ** 31 },
+        },
+      }),
+      source: SOURCE,
+    }),
+    (error: unknown) =>
+      error instanceof WorkerLifecycleError &&
+      error.code === "invalid_input" &&
+      /maxElapsedMs/.test(error.message),
+  );
+});
+
 interface Harness {
   readonly data: PacketAgentData;
   readonly service: ReturnType<typeof createWorkerLifecycleService>;
@@ -414,6 +536,8 @@ function createHarness(): Harness {
     data,
     service: createWorkerLifecycleService({
       repository,
+      findActiveWebhookRefOwners: (refs) =>
+        findActiveWorkerWebhookRefOwners(refs, async () => data),
       now: () => new Date(Date.UTC(2026, 6, 27, 12, 0, tick++)),
       id: (kind) => {
         const next = (counts.get(kind) ?? 0) + 1;

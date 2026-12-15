@@ -76,7 +76,11 @@ import {
 } from "./store/dual-write.js";
 import { loadStoreFromBackend } from "./store/runtime.js";
 import type { AsyncStoreBackend, StoreBackend } from "./store/backends/types.js";
-import { jsonStoreBackend, syncStoreAsyncBackend } from "./store/backends/json.js";
+import {
+  jsonStoreBackend,
+  persistMutatedStore,
+  syncStoreAsyncBackend,
+} from "./store/backends/json.js";
 import {
   mutateSqliteStore,
   persistSqliteStoreRows,
@@ -86,6 +90,7 @@ import {
   sqliteStoreBackend,
   sqliteWorkspaceRecords as sqliteWorkspaceRecordsImpl,
   isSqliteRecordCollection,
+  loadSqliteStoreFresh,
 } from "./store/backends/sqlite.js";
 import { managedDatabaseAsyncStoreBackend } from "./store/backends/managed-postgres.js";
 
@@ -222,11 +227,15 @@ function assertSupportedSyncStoreMode(resolution: ResolvedPacketAgentStoreMode):
 }
 
 export function loadStore(): PacketAgentData {
+  const sqlitePath = sqliteStorePathForReads();
+  if (sqlitePath) return loadSqliteStoreFresh(sqlitePath);
   const backend = currentStoreBackend();
   return loadStoreFromBackend(backend);
 }
 
 export async function loadStoreAsync(): Promise<PacketAgentData> {
+  const sqlitePath = sqliteStorePathForReads();
+  if (sqlitePath) return loadSqliteStoreFresh(sqlitePath);
   const backend = currentAsyncStoreBackend();
   const cached = getCachedStore();
   if (cached && getCacheBackendKey() === backend.key) return cached;
@@ -246,10 +255,11 @@ export function mutateStore<T>(mutator: (data: PacketAgentData) => T): T {
 
   // Mutate a private snapshot so a throwing mutator cannot leak partial
   // changes through the process cache (matches mutateStoreAsync).
-  const data = structuredClone(loadStore());
+  const backend = currentStoreBackend();
+  const data = structuredClone(loadStoreFromBackend(backend));
   const result = mutator(data);
-  persistStore(data);
-  setCachedStore(data, currentStoreBackend().key);
+  persistMutatedStore(backend, data);
+  setCachedStore(data, backend.key);
   return result;
 }
 
@@ -287,6 +297,16 @@ export function persistStore(data: PacketAgentData): void {
   currentStoreBackend().persist(data);
 }
 
+/**
+ * The SQLite database path when reads should go through the freshness-checked
+ * SQLite cache (several processes may share one database file), else null.
+ */
+function sqliteStorePathForReads(): string | null {
+  return shouldUseSqliteIndexedReads()
+    ? resolve(process.env.PACKETAGENT_DB_PATH ?? DEFAULT_DB_FILE)
+    : null;
+}
+
 function currentStoreBackend(): StoreBackend {
   const resolution = resolvePacketAgentStoreMode();
   assertSupportedSyncStoreMode(resolution);
@@ -315,7 +335,7 @@ function sqliteIndexedRecord<T>(
   whereSql: string,
   values: Parameters<typeof sqliteIndexedRecordImpl>[3],
 ): T | null {
-  if (process.env.PACKETAGENT_STORE !== "sqlite") return null;
+  if (!isSqliteStoreMode()) return null;
   const dbPath = resolve(process.env.PACKETAGENT_DB_PATH ?? DEFAULT_DB_FILE);
   return sqliteIndexedRecordImpl<T>(dbPath, collection, whereSql, values);
 }
@@ -326,7 +346,7 @@ function sqliteIndexedRecords<T>(
   values: Parameters<typeof sqliteIndexedRecordsImpl>[3],
   orderSql = "app_records.id",
 ): T[] | null {
-  if (process.env.PACKETAGENT_STORE !== "sqlite") return null;
+  if (!isSqliteStoreMode()) return null;
   const dbPath = resolve(process.env.PACKETAGENT_DB_PATH ?? DEFAULT_DB_FILE);
   return sqliteIndexedRecordsImpl<T>(dbPath, collection, whereSql, values, orderSql);
 }
@@ -376,6 +396,15 @@ export async function listWorkspaceRecordsIndexedAsync<K extends WorkspaceRecord
     : filtered;
 }
 
+/**
+ * PACKETAGENT_STORE resolved the same way as everywhere else (trimmed and
+ * lower-cased), so `PACKETAGENT_STORE=SQLite` does not silently disable the
+ * SQLite-only paths.
+ */
+function isSqliteStoreMode(): boolean {
+  return resolvePacketAgentStoreMode().mode === "sqlite";
+}
+
 function shouldUseSqliteIndexedReads(): boolean {
   const resolution = resolvePacketAgentStoreMode();
   return resolution.mode === "sqlite" && resolution.managedDatabaseUrlKeys.length === 0;
@@ -387,7 +416,7 @@ function sqliteWorkspaceRecords<K extends WorkspaceRecordCollectionKey>(
   orderBy: WorkspaceRecordOrder,
   limit: number | undefined,
 ): WorkspaceRecordCollectionMap[K][] | null {
-  if (process.env.PACKETAGENT_STORE !== "sqlite") return null;
+  if (!isSqliteStoreMode()) return null;
   // Collections promoted to dedicated tables are never written to app_records;
   // an indexed read there would return [] instead of falling back.
   if (!isSqliteRecordCollection(collection)) return null;
@@ -1340,7 +1369,7 @@ export interface RateLimitRepository {
 }
 
 export function rateLimitRepository(): RateLimitRepository {
-  if (process.env.PACKETAGENT_STORE === "sqlite")
+  if (isSqliteStoreMode())
     return sqliteRateLimitRepository(resolve(process.env.PACKETAGENT_DB_PATH ?? DEFAULT_DB_FILE));
   return jsonRateLimitRepository();
 }
@@ -1955,7 +1984,7 @@ export interface ActivationSignalRepository {
 }
 
 export function activationSignalRepository(): ActivationSignalRepository {
-  if (process.env.PACKETAGENT_STORE === "sqlite")
+  if (isSqliteStoreMode())
     return sqliteActivationSignalRepository(
       resolve(process.env.PACKETAGENT_DB_PATH ?? DEFAULT_DB_FILE),
     );

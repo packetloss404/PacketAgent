@@ -2,13 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AnthropicProvider,
+  ANTHROPIC_LONG_PROMPT_PRICING,
   ANTHROPIC_MODEL_PRICING,
+  buildAnthropicRequest,
+  parseClaudeModelId,
   resolveEffort,
   supportedEffortLevels,
   supportsAdaptiveThinking,
   supportsSamplingParameters,
   type AnthropicClient,
 } from "../anthropic.js";
+import { conservativePrice } from "../pricing.js";
 
 type AnthropicCreate = AnthropicClient["messages"]["create"];
 
@@ -131,7 +135,7 @@ test("call() returns toolCalls for tool_use blocks", async () => {
   assert.deepEqual(result.toolCalls?.[0].input, { q: "x" });
 });
 
-test("call() unknown model has cost = 0", async () => {
+test("call() unknown model is estimated at the dearest table rates", async () => {
   const provider = new AnthropicProvider({
     apiKeyResolver: async () => "test-key",
     clientFactory: () =>
@@ -151,7 +155,9 @@ test("call() unknown model has cost = 0", async () => {
     routeKey: "agent.reasoning",
     messages: [{ role: "user", content: "x" }],
   });
-  assert.equal(result.usage.costUsd, 0);
+  const rate = conservativePrice(ANTHROPIC_MODEL_PRICING, ANTHROPIC_LONG_PROMPT_PRICING);
+  assert.ok(Math.abs(result.usage.costUsd - (100 * rate.input + 50 * rate.output) / 1e6) < 1e-12);
+  assert.equal(result.usage.costUnknown, true);
 });
 
 test("stream() yields text deltas then done with usage", async () => {
@@ -356,6 +362,9 @@ test("supportsSamplingParameters() drops temperature only for models that reject
   assert.equal(supportsSamplingParameters("claude-sonnet-5"), false);
   assert.equal(supportsSamplingParameters("claude-fable-5-1"), false);
   assert.equal(supportsSamplingParameters("claude-mythos-5-1"), false);
+  assert.equal(supportsSamplingParameters("claude-haiku-5-5"), false);
+  assert.equal(supportsSamplingParameters("claude-sonnet-5-5"), false);
+  assert.equal(supportsSamplingParameters("claude-opus-5-5"), false);
   assert.equal(supportsSamplingParameters("some-custom-model"), true);
 });
 
@@ -637,4 +646,190 @@ test("stream() reports an error when the injected client cannot stream", async (
     chunks.push(chunk);
   }
   assert.deepEqual(chunks, [{ error: "anthropic: client does not support streaming" }]);
+});
+
+test("parseClaudeModelId() does not read a snapshot date as the minor version", () => {
+  assert.deepEqual(parseClaudeModelId("claude-sonnet-4-20250514"), {
+    family: "sonnet",
+    major: 4,
+    minor: 0,
+  });
+  assert.deepEqual(parseClaudeModelId("claude-opus-4-20250514"), {
+    family: "opus",
+    major: 4,
+    minor: 0,
+  });
+  assert.deepEqual(parseClaudeModelId("claude-opus-4-1-20250805"), {
+    family: "opus",
+    major: 4,
+    minor: 1,
+  });
+  assert.deepEqual(parseClaudeModelId("claude-haiku-4-5-20251001"), {
+    family: "haiku",
+    major: 4,
+    minor: 5,
+  });
+  assert.deepEqual(parseClaudeModelId("claude-opus-4-7[1m]"), {
+    family: "opus",
+    major: 4,
+    minor: 7,
+  });
+  assert.equal(parseClaudeModelId("claude-3-5-sonnet-20241022"), null);
+});
+
+test("buildAnthropicRequest() keeps the pre-4.6 request shape for dated 4.0/4.1 ids", () => {
+  const base = {
+    workspaceId: "ws-1",
+    routeKey: "agent.reasoning",
+    messages: [{ role: "user" as const, content: "x" }],
+    temperature: 0.4,
+    effort: "xhigh" as const,
+  };
+  for (const model of [
+    "claude-sonnet-4-20250514",
+    "claude-opus-4-20250514",
+    "claude-opus-4-1-20250805",
+  ]) {
+    const request = buildAnthropicRequest({ ...base, model }) as unknown as Record<string, unknown>;
+    assert.equal(request.temperature, 0.4, model);
+    assert.equal("thinking" in request, false, model);
+    assert.equal("output_config" in request, false, model);
+  }
+  // Without a temperature, dated pre-4.6 ids still get no adaptive thinking.
+  const bare = buildAnthropicRequest({
+    ...base,
+    temperature: undefined,
+    effort: undefined,
+    model: "claude-sonnet-4-20250514",
+  }) as unknown as Record<string, unknown>;
+  assert.equal("thinking" in bare, false);
+});
+
+test("call() prices dated snapshots via the alias and flags unpriced models", async () => {
+  const make = (responseModel: string) =>
+    new AnthropicProvider({
+      apiKeyResolver: async () => "k",
+      clientFactory: () =>
+        fakeClient({
+          create: (async () => ({
+            id: "m",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 1000, output_tokens: 1000 },
+            model: responseModel,
+          })) as unknown as AnthropicCreate,
+        }),
+    });
+  const base = {
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user" as const, content: "x" }],
+  };
+  const priced = await make("claude-sonnet-4-6-20260101").call({
+    ...base,
+    model: "claude-sonnet-4-6-20260101",
+  });
+  assert.ok(priced.usage.costUsd > 0);
+  assert.equal(priced.usage.costUnknown, undefined);
+  const unpriced = await make("claude-sonnet-4-20250514").call({
+    ...base,
+    model: "claude-sonnet-4-20250514",
+  });
+  // Unpriced: still flagged, but estimated at the most expensive Anthropic
+  // input/output rates (base and long-prompt tables) instead of $0.
+  const rate = conservativePrice(ANTHROPIC_MODEL_PRICING, ANTHROPIC_LONG_PROMPT_PRICING);
+  assert.ok(rate.input > 0 && rate.output > 0);
+  assert.ok(
+    Math.abs(unpriced.usage.costUsd - (1000 * rate.input + 1000 * rate.output) / 1e6) < 1e-12,
+  );
+  assert.ok(unpriced.usage.costUsd > priced.usage.costUsd);
+  assert.equal(unpriced.usage.costUnknown, true);
+});
+
+test("call() prices the current Claude 5.x models, with Haiku 5.5's long-prompt tier", async () => {
+  const priceFor = async (model: string, inputTokens: number) => {
+    const provider = new AnthropicProvider({
+      apiKeyResolver: async () => "k",
+      clientFactory: () =>
+        fakeClient({
+          create: (async () => ({
+            id: "m",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            usage: { input_tokens: inputTokens, output_tokens: 1_000_000 },
+            model,
+          })) as unknown as AnthropicCreate,
+        }),
+    });
+    const result = await provider.call({
+      workspaceId: "ws-1",
+      routeKey: "r",
+      model,
+      messages: [{ role: "user" as const, content: "x" }],
+    });
+    assert.equal(result.usage.costUnknown, undefined, model);
+    return result.usage.costUsd;
+  };
+  // 1M output tokens, plus the given uncached input, at USD per 1M tokens.
+  assert.ok(Math.abs((await priceFor("claude-opus-5-5", 1_000_000)) - (4 + 20)) < 1e-9);
+  assert.ok(Math.abs((await priceFor("claude-sonnet-5-5", 1_000_000)) - (2 + 10)) < 1e-9);
+  assert.ok(Math.abs((await priceFor("claude-fable-5-2", 1_000_000)) - (8 + 40)) < 1e-9);
+  assert.ok(Math.abs((await priceFor("claude-haiku-5-5", 100_000)) - (0.01 + 0.5)) < 1e-9);
+  // Above 100K prompt tokens the whole Haiku 5.5 request moves to $0.50 / $2.50.
+  assert.ok(Math.abs((await priceFor("claude-haiku-5-5", 100_001)) - (0.0500005 + 2.5)) < 1e-9);
+});
+
+test("stream() yields the usage it already has when the stream fails or is aborted", async () => {
+  async function* failing() {
+    yield {
+      type: "message_start",
+      message: { model: "claude-opus-4-7", usage: { input_tokens: 2000, output_tokens: 1 } },
+    };
+    yield { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "x" } };
+    throw new Error("socket hang up");
+  }
+  const provider = new AnthropicProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () => fakeClient({ stream: (async () => failing()) as unknown as StreamCreate }),
+  });
+  const chunks = [];
+  for await (const chunk of provider.stream({
+    model: "claude-opus-4-7",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "hi" }],
+  })) {
+    chunks.push(chunk);
+  }
+  const last = chunks.at(-1);
+  assert.equal(last?.error, "socket hang up");
+  assert.equal(last?.usage?.promptTokens, 2000);
+  assert.ok((last?.usage?.costUsd ?? 0) > 0);
+
+  const ctrl = new AbortController();
+  async function* aborting() {
+    yield {
+      type: "message_start",
+      message: { model: "claude-opus-4-7", usage: { input_tokens: 500, output_tokens: 1 } },
+    };
+    ctrl.abort();
+    throw new Error("Request was aborted.");
+  }
+  const aborted = new AnthropicProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () =>
+      fakeClient({ stream: (async () => aborting()) as unknown as StreamCreate }),
+  });
+  const abortChunks = [];
+  for await (const chunk of aborted.stream({
+    model: "claude-opus-4-7",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "hi" }],
+    signal: ctrl.signal,
+  })) {
+    abortChunks.push(chunk);
+  }
+  assert.equal(abortChunks.at(-1)?.error, "aborted");
+  assert.equal(abortChunks.at(-1)?.usage?.promptTokens, 500);
 });

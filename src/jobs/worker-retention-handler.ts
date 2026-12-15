@@ -19,6 +19,23 @@ import {
 
 export const WORKER_RETENTION_JOB_TYPE = "worker.observability.retention" as const;
 export const WORKER_RETENTION_CRON_ENV = "PACKETAGENT_WORKER_RETENTION_CRON" as const;
+/**
+ * Worker event/evidence retention runs by default (daily at 03:00 UTC) with the
+ * conservative DEFAULT_WORKER_RETENTION_POLICY (metadata 365 d, summaries and
+ * artifacts 90 d, prompts and tool payloads 30 d). Unbounded journals were one
+ * of the growth sources behind the hung production container. Set
+ * PACKETAGENT_WORKER_RETENTION_CRON to another expression to reschedule it, or
+ * to `off` (also `none`, `disabled`, `false`, `0`) to opt out.
+ */
+export const DEFAULT_WORKER_RETENTION_CRON = "0 3 * * *" as const;
+const WORKER_RETENTION_CRON_DISABLED_VALUES = new Set(["off", "none", "disabled", "false", "0"]);
+
+export function resolveWorkerRetentionCron(env: NodeJS.ProcessEnv): string | null {
+  const raw = env[WORKER_RETENTION_CRON_ENV]?.trim();
+  if (!raw) return DEFAULT_WORKER_RETENTION_CRON;
+  if (WORKER_RETENTION_CRON_DISABLED_VALUES.has(raw.toLowerCase())) return null;
+  return raw;
+}
 
 const ACTIVE_RECURRING_STATUSES = new Set(["queued", "running", "success"]);
 
@@ -66,7 +83,7 @@ export async function ensureWorkerRetentionJobs(
   dependencies: EnsureWorkerRetentionJobsDependencies = {},
 ): Promise<EnsureWorkerRetentionJobsResult> {
   const env = dependencies.env ?? process.env;
-  const cron = env[WORKER_RETENTION_CRON_ENV]?.trim();
+  const cron = resolveWorkerRetentionCron(env);
   if (!cron) return { action: "skipped", existing: 0, enqueued: 0 };
 
   let scheduledAt: string;

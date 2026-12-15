@@ -117,6 +117,47 @@ test("an exact one-time grant is replayable only for its original action", async
   assert.equal(harness.data.workerAttentionRequests.length, 2);
 });
 
+test("a consumed one-time grant is not reused by a later iteration's call with the same id", async () => {
+  const harness = await attentionHarness();
+  const waiting = await harness.resolve(undefined, "ollama-0");
+  assert.equal(waiting.disposition, "waiting");
+  if (waiting.disposition !== "waiting") return;
+  const approved = await harness.control.approveOnce({
+    workspaceId: "workspace-1",
+    attentionRequestId: waiting.attention.id,
+    actor: ACTOR,
+    idempotencyKey: "approve-once-iteration-1",
+    expectedRevision: waiting.run.revision,
+  });
+  assert.equal(approved.disposition, "applied");
+  await harness.control.resumeRun({
+    workspaceId: "workspace-1",
+    workerRunId: waiting.run.id,
+    actor: ACTOR,
+    idempotencyKey: "resume-iteration-1",
+    expectedRevision: waiting.run.revision,
+  });
+  const acquisition = await harness.acquire("iteration-owner");
+  const claimed = await harness.resolve(acquisition, "ollama-0");
+  assert.equal(claimed.disposition, "approved");
+
+  // Iteration 2 reuses the provider-local id "ollama-0" for a different call.
+  const input = attentionInput(
+    acquisition,
+    "ollama-0",
+    acquisition.context.checkpoint?.sequence ?? -1,
+    harness.compiledPolicyDigest,
+    START,
+  );
+  const laterIteration = await harness.attention.resolve({
+    ...input,
+    cursor: { ...input.cursor, iteration: input.cursor.iteration + 1 },
+    pendingApprovalIds: [],
+  });
+  assert.equal(laterIteration.disposition, "waiting");
+  assert.equal(harness.data.workerAttentionRequests.length, 2);
+});
+
 test("a run-scoped grant is reusable only for the same version, policy, and operation", async () => {
   const harness = await attentionHarness();
   const waiting = await harness.resolve();
@@ -407,7 +448,10 @@ function attentionInput(
     expectedRunRevision: acquisition.context.run.revision,
     expectedCheckpointSequence,
     fencingToken: acquisition.lease.fencingToken,
-    cursor: state.cursor,
+    // A resumed supervisor restores its cursor (and iteration) from the checkpoint.
+    cursor: acquisition.context.checkpoint
+      ? { ...state.cursor, iteration: acquisition.context.checkpoint.cursor.iteration }
+      : state.cursor,
     budgetUsage: state.usage,
     workingMemory: snapshotWorkerSupervisorState(state),
     completedActionIds: state.completedActionIds,

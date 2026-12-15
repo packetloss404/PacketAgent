@@ -458,3 +458,47 @@ test("loop treats a refusal as terminal and records the stop details", async () 
   assert.deepEqual(result.stopDetails, { category: "cyber", explanation: "declined" });
   assert.equal(result.toolCalls.length, 0);
 });
+
+test("loop honours providerName when no model is given", async () => {
+  resetStoreForTests();
+  resetDefaultToolRegistryForTests();
+  resetDefaultRouterForTests();
+  const seen: Array<{ model: string }> = [];
+  const openai: LLMProvider = {
+    name: "openai",
+    async call(opts: ProviderCallOptions): Promise<ProviderCallResult> {
+      seen.push({ model: opts.model });
+      return {
+        content: "ok",
+        finishReason: "stop",
+        usage: { promptTokens: 1, completionTokens: 1, costUsd: 0 },
+        model: opts.model,
+        providerName: "openai",
+      };
+    },
+    async *stream(): AsyncIterable<ProviderStreamChunk> {
+      yield { done: true, usage: { promptTokens: 0, completionTokens: 0, costUsd: 0 } };
+    },
+    async models() {
+      return [];
+    },
+  };
+  const router = new ProviderRouter();
+  router.register("anthropic", scriptedProvider([]));
+  router.register("openai", openai);
+  setDefaultRouter(router);
+  const result = await runAgentLoop({
+    workspaceId: "alpha",
+    userId: "user-1",
+    // agent.reasoning routes to anthropic by default.
+    routeKey: "agent.reasoning",
+    providerName: "openai",
+    systemPrompt: "s",
+    userPrompt: "hi",
+    toolNames: [],
+  });
+  assert.equal(result.finalContent, "ok");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]?.model, router.resolve("agent.provider.openai").model);
+  assert.equal(result.modelUsed, router.resolve("agent.provider.openai").model);
+});

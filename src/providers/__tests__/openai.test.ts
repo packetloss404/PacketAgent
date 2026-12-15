@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { OpenAIProvider, OPENAI_MODEL_PRICING, type OpenAIClient } from "../openai.js";
+import { conservativePrice } from "../pricing.js";
 
 type Create = OpenAIClient["chat"]["completions"]["create"];
 
@@ -269,7 +270,7 @@ test("apiKeyResolver null falls back to env, both null throws", async () => {
   else process.env.OPENAI_API_KEY = original;
 });
 
-test("unknown model has cost = 0", async () => {
+test("unknown model is estimated at the dearest table rates", async () => {
   const provider = new OpenAIProvider({
     apiKeyResolver: async () => "k",
     clientFactory: () =>
@@ -290,7 +291,9 @@ test("unknown model has cost = 0", async () => {
     routeKey: "agent.summary",
     messages: [{ role: "user", content: "x" }],
   });
-  assert.equal(result.usage.costUsd, 0);
+  const rate = conservativePrice(OPENAI_MODEL_PRICING);
+  assert.ok(Math.abs(result.usage.costUsd - (100 * rate.input + 50 * rate.output) / 1e6) < 1e-12);
+  assert.equal(result.usage.costUnknown, true);
 });
 
 test("signal abort short-circuits stream", async () => {
@@ -433,4 +436,178 @@ test("stream() reports finishReason on the done chunk", async () => {
   }
   assert.equal(chunks.at(-1)?.done, true);
   assert.equal(chunks.at(-1)?.finishReason, "length");
+});
+
+function completionFor(model: string) {
+  return {
+    id: "c",
+    model,
+    choices: [{ index: 0, message: { role: "assistant", content: "x" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 1000, completion_tokens: 1000, total_tokens: 2000 },
+  };
+}
+
+test("call() prices dated snapshot responses by the requested alias", async () => {
+  const provider = new OpenAIProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () =>
+      fakeClient({
+        create: (async () => completionFor("gpt-4o-mini-2024-07-18")) as unknown as Create,
+      }),
+  });
+  const result = await provider.call({
+    model: "gpt-4o-mini",
+    workspaceId: "ws-1",
+    routeKey: "agent.summary",
+    messages: [{ role: "user", content: "x" }],
+  });
+  const price = OPENAI_MODEL_PRICING["gpt-4o-mini"];
+  assert.ok(result.usage.costUsd > 0);
+  assert.ok(
+    Math.abs(result.usage.costUsd - (1000 * price.input + 1000 * price.output) / 1e6) < 1e-12,
+  );
+  assert.equal(result.usage.costUnknown, undefined);
+});
+
+test("call() normalizes a requested dated snapshot but fails closed on re-priced snapshots", async () => {
+  const make = (model: string) =>
+    new OpenAIProvider({
+      apiKeyResolver: async () => "k",
+      clientFactory: () =>
+        fakeClient({ create: (async () => completionFor(model)) as unknown as Create }),
+    });
+  const dated = await make("gpt-4o-2024-08-06").call({
+    model: "gpt-4o-2024-08-06",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "x" }],
+  });
+  assert.ok(dated.usage.costUsd > 0);
+  const repriced = await make("gpt-4o-2024-05-13").call({
+    model: "gpt-4o-2024-05-13",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "x" }],
+  });
+  const rate = conservativePrice(OPENAI_MODEL_PRICING);
+  assert.ok(
+    Math.abs(repriced.usage.costUsd - (1000 * rate.input + 1000 * rate.output) / 1e6) < 1e-12,
+  );
+  assert.equal(repriced.usage.costUnknown, true);
+});
+
+test("unknown model reports costUnknown", async () => {
+  const provider = new OpenAIProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () =>
+      fakeClient({ create: (async () => completionFor("future-model")) as unknown as Create }),
+  });
+  const result = await provider.call({
+    model: "future-model",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "x" }],
+  });
+  assert.equal(result.usage.costUnknown, true);
+});
+
+test("stream() requests include_usage and prices the snapshot usage chunk", async () => {
+  let params: Record<string, unknown> = {};
+  async function* events() {
+    yield {
+      id: "c",
+      model: "gpt-4o-2024-08-06",
+      choices: [{ index: 0, delta: { content: "hi" }, finish_reason: "stop" }],
+    };
+    yield {
+      id: "c",
+      model: "gpt-4o-2024-08-06",
+      choices: [],
+      usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 },
+    };
+  }
+  const provider = new OpenAIProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () =>
+      fakeClient({
+        create: (async (p: Record<string, unknown>) => {
+          params = p;
+          return events();
+        }) as unknown as Create,
+      }),
+  });
+  let usage: { costUsd: number; costUnknown?: boolean } | undefined;
+  for await (const chunk of provider.stream({
+    model: "gpt-4o",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "x" }],
+  })) {
+    if (chunk.done) usage = chunk.usage;
+  }
+  assert.equal(params.stream, true);
+  assert.deepEqual(params.stream_options, { include_usage: true });
+  assert.ok((usage?.costUsd ?? 0) > 0);
+  assert.equal(usage?.costUnknown, undefined);
+});
+
+test("stream() labels an SDK abort error as aborted when the signal fired", async () => {
+  const ctrl = new AbortController();
+  async function* events() {
+    yield {
+      id: "c",
+      model: "gpt-4o",
+      choices: [{ index: 0, delta: { content: "x" }, finish_reason: null }],
+    };
+    ctrl.abort();
+    throw new Error("Request was aborted.");
+  }
+  const provider = new OpenAIProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () => fakeClient({ create: (async () => events()) as unknown as Create }),
+  });
+  const errors: string[] = [];
+  for await (const chunk of provider.stream({
+    model: "gpt-4o",
+    workspaceId: "ws-1",
+    routeKey: "r",
+    messages: [{ role: "user", content: "x" }],
+    signal: ctrl.signal,
+  })) {
+    if (chunk.error) errors.push(chunk.error);
+  }
+  assert.deepEqual(errors, ["aborted"]);
+});
+
+test("o-series reasoning models get max_completion_tokens and no temperature", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const provider = new OpenAIProvider({
+    apiKeyResolver: async () => "k",
+    clientFactory: () =>
+      fakeClient({
+        create: (async (p: Record<string, unknown>) => {
+          seen.push(p);
+          return completionFor(String(p.model));
+        }) as unknown as Create,
+      }),
+  });
+  for (const model of ["o3-mini", "o1-mini", "gpt-4o"]) {
+    await provider.call({
+      model,
+      maxTokens: 256,
+      temperature: 0.2,
+      workspaceId: "ws-1",
+      routeKey: "r",
+      messages: [{ role: "user", content: "x" }],
+    });
+  }
+  const [o3, o1, gpt] = seen;
+  for (const reasoning of [o3, o1]) {
+    assert.equal(reasoning.max_completion_tokens, 256);
+    assert.equal("max_tokens" in reasoning, false);
+    assert.equal("temperature" in reasoning, false);
+  }
+  assert.equal(gpt.max_tokens, 256);
+  assert.equal(gpt.temperature, 0.2);
+  assert.equal("max_completion_tokens" in gpt, false);
 });

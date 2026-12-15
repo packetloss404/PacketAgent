@@ -24,9 +24,14 @@ services:
     volumes:
       - packetagent-data:/app/data
       # Docker sandbox execution requires Docker API access. Mount only on hosts
-      # where the PacketAgent container is trusted to create and manage containers.
+      # where the PacketAgent container is trusted to create and manage containers:
+      # access to this socket is equivalent to root on the host. The container
+      # runs as the unprivileged packetagent user, so it also needs the socket's
+      # group: set DOCKER_GID to the host's docker group id (getent group docker).
       - /var/run/docker.sock:/var/run/docker.sock
     user: packetagent
+    group_add:
+      - "${DOCKER_GID:-999}"
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777,nosuid,nodev

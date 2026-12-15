@@ -49,6 +49,13 @@ export interface PacketProductCredentialRecord {
   readonly displayName?: string;
   readonly tokenDigest: string;
   readonly allowedOperations: readonly PacketProductOperation[];
+  /**
+   * Operator-set ceiling of opaque `vault:` references that packages accepted
+   * through this credential may declare in `worker.content.credentialRefs`.
+   * Missing (records minted before the ceiling existed) or empty means no
+   * vault reference may be bound.
+   */
+  readonly allowedCredentialRefs?: readonly string[];
   readonly requirePackageSignature: boolean;
   readonly status: PacketProductCredentialStatus;
   readonly createdBy: WorkerActorReference;
@@ -153,6 +160,28 @@ export function packetProductCredentialMetadata(
   return { ...metadata, tokenConfigured: true };
 }
 
+export const MAX_PACKET_PRODUCT_ALLOWED_CREDENTIAL_REFS = 256;
+
+const PACKET_PRODUCT_CREDENTIAL_REF_PATTERN = /^vault:[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
+export function isValidPacketProductCredentialRef(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 512 &&
+    PACKET_PRODUCT_CREDENTIAL_REF_PATTERN.test(value)
+  );
+}
+
+/**
+ * The vault reference ceiling enforced for a credential. Legacy records that
+ * predate the field resolve to an empty ceiling (no references allowed).
+ */
+export function packetProductCredentialRefCeiling(
+  record: Pick<PacketProductCredentialRecord, "allowedCredentialRefs">,
+): readonly string[] {
+  return record.allowedCredentialRefs ?? [];
+}
+
 export function assertValidPacketProductCredentialRecord(
   record: PacketProductCredentialRecord,
 ): void {
@@ -167,6 +196,11 @@ export function assertValidPacketProductCredentialRecord(
     !Array.isArray(record.allowedOperations) ||
     new Set(record.allowedOperations).size !== record.allowedOperations.length ||
     record.allowedOperations.some((operation) => !PACKET_PRODUCT_OPERATIONS.includes(operation)) ||
+    (record.allowedCredentialRefs !== undefined &&
+      (!Array.isArray(record.allowedCredentialRefs) ||
+        record.allowedCredentialRefs.length > MAX_PACKET_PRODUCT_ALLOWED_CREDENTIAL_REFS ||
+        new Set(record.allowedCredentialRefs).size !== record.allowedCredentialRefs.length ||
+        !record.allowedCredentialRefs.every(isValidPacketProductCredentialRef))) ||
     typeof record.requirePackageSignature !== "boolean" ||
     !["active", "revoked"].includes(record.status) ||
     !isWorkerActor(record.createdBy) ||

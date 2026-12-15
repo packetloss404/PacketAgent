@@ -20,6 +20,7 @@ import type {
   WorkerTraceContext,
   WorkerVersion,
 } from "./types.js";
+import { LEGACY_AGENT_WEBHOOK_REF_PREFIX } from "./validation.js";
 
 export const WORKER_CRON_ACTIVATION_JOB_TYPE = "worker.activate.cron" as const;
 export const WORKER_CRON_PROJECTION_JOB_TYPE = "worker.cron.project" as const;
@@ -63,6 +64,13 @@ export async function activateWorkerWebhookDelivery(
   dependencies: WorkerActivationAdapterDependencies = {},
 ) {
   const service = dependencies.service ?? createWorkerActivationService();
+  const legacyAgentId = legacyAgentIdFromWebhookRef(input.webhookRef);
+  // The legacy-agent prefix is reserved for token-derived projected references.
+  // Anything else under it (for example the `legacy-agent:<id>:disabled`
+  // placeholder) is not a credential and never resolves to a trigger.
+  if (!legacyAgentId && input.webhookRef.startsWith(LEGACY_AGENT_WEBHOOK_REF_PREFIX)) {
+    throw new WorkerLifecycleError("not_found", "Worker webhook was not found.");
+  }
   const data = await (dependencies.loadStore ?? defaultLoadStore)();
   const targets = activeTriggerTargets(data, (trigger) => {
     return trigger.kind === "webhook" && trigger.webhookRef === input.webhookRef;
@@ -70,7 +78,6 @@ export async function activateWorkerWebhookDelivery(
     // A projected legacy Agent trigger stays valid only while the Agent's
     // current webhook token still derives this reference, so rotating or
     // removing the token revokes the Worker webhook immediately.
-    const legacyAgentId = legacyAgentIdFromWebhookRef(input.webhookRef);
     if (!legacyAgentId) return true;
     const agent = data.agents.find(
       (candidate) =>
@@ -102,6 +109,36 @@ export async function activateWorkerWebhookDelivery(
     payload: input.payload,
     trace: input.trace,
   });
+}
+
+export interface WorkerWebhookRefOwner {
+  readonly webhookRef: string;
+  readonly workspaceId: string;
+  readonly workerDefinitionId: string;
+  readonly workerDeploymentId: string;
+}
+
+/**
+ * Lists the active deployments, across every workspace, whose enabled webhook
+ * triggers use one of the given references. Webhook references are matched
+ * globally on the public route, so activation must keep them unique.
+ */
+export async function findActiveWorkerWebhookRefOwners(
+  webhookRefs: readonly string[],
+  loadStore: () => Promise<PacketAgentData> = defaultLoadStore,
+): Promise<readonly WorkerWebhookRefOwner[]> {
+  if (webhookRefs.length === 0) return [];
+  const wanted = new Set(webhookRefs);
+  const data = await loadStore();
+  return activeTriggerTargets(
+    data,
+    (trigger) => trigger.kind === "webhook" && wanted.has(trigger.webhookRef),
+  ).map((target) => ({
+    webhookRef: target.trigger.kind === "webhook" ? target.trigger.webhookRef : "",
+    workspaceId: target.deployment.workspaceId,
+    workerDefinitionId: target.deployment.workerDefinitionId,
+    workerDeploymentId: target.deployment.id,
+  }));
 }
 
 export async function activateWorkerQueueDelivery(

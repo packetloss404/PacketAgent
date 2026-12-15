@@ -455,9 +455,13 @@ async function runSingleWriteRound(
     return null;
   }
 
-  const files: GeneratedFile[] = [];
+  // Keyed by normalized path so `./src/a.ts` and `src\\a.ts` are one file;
+  // a later write to the same path replaces the earlier one.
+  const files = new Map<string, GeneratedFile>();
   const completedPaths = new Set<string>();
-  const plannedByPath = new Map(plannedFiles.map((file) => [file.path, file]));
+  const normalizedPlanPath = (value: string): string =>
+    validateWorkspacePath(value).normalized ?? value;
+  const plannedByPath = new Map(plannedFiles.map((file) => [normalizedPlanPath(file.path), file]));
   try {
     for await (const chunk of stream) {
       if (chunk.error) {
@@ -486,13 +490,15 @@ async function runSingleWriteRound(
           );
           continue;
         }
-        files.push({ path, content });
-        completedPaths.add(path);
-        const planned = plannedByPath.get(path);
+        const normalizedPath = pathCheck.normalized ?? path;
+        files.delete(normalizedPath);
+        files.set(normalizedPath, { path: normalizedPath, content });
+        completedPaths.add(normalizedPath);
+        const planned = plannedByPath.get(normalizedPath);
         await emitProgress(options, {
           phase: "write",
           status: "completed",
-          path,
+          path: normalizedPath,
           ...(planned ? { purpose: planned.purpose } : {}),
           completed: Math.min(progressTotal, progressOffset + completedPaths.size),
           total: progressTotal,
@@ -505,7 +511,7 @@ async function runSingleWriteRound(
   }
 
   for (const planned of plannedFiles) {
-    if (completedPaths.has(planned.path)) continue;
+    if (completedPaths.has(normalizedPlanPath(planned.path))) continue;
     await emitProgress(options, {
       phase: "write",
       status: "failed",
@@ -515,7 +521,7 @@ async function runSingleWriteRound(
       total: progressTotal,
     });
   }
-  return { files };
+  return { files: [...files.values()] };
 }
 
 function buildPlanSummary(plan: PlannedFile[]): string {
@@ -607,7 +613,12 @@ async function runWritePhaseChunked(
       console.warn(`[llm-author] write chunk ${i + 1}/${chunks.length} emitted 0 files; stopping`);
       return { files: accumulated };
     }
-    accumulated.push(...roundResult.files);
+    // Across rounds too, a later write to the same normalized path wins.
+    for (const file of roundResult.files) {
+      const existing = accumulated.findIndex((entry) => entry.path === file.path);
+      if (existing >= 0) accumulated.splice(existing, 1);
+      accumulated.push(file);
+    }
   }
 
   return { files: accumulated };

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import { findAgent, loadStoreAsync, mutateStoreAsync } from "./packetagent-store.js";
 import { enqueueJobAsync } from "./jobs/store.js";
 import { redactedErrorMessage } from "./security/redaction.js";
@@ -26,7 +26,7 @@ export const agentWebhookRoutes = new Hono();
 
 agentWebhookRoutes.post("/agents/:agentId/rotate", async (c) => {
   try {
-    const ctx = requirePrivateWorkspaceRole(c, "admin");
+    const ctx = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const id = c.req.param("agentId");
     const updated = await mutateStoreAsync((data) => {
       const agent = findAgent(data, id);
@@ -45,7 +45,7 @@ agentWebhookRoutes.post("/agents/:agentId/rotate", async (c) => {
 
 agentWebhookRoutes.delete("/agents/:agentId", async (c) => {
   try {
-    const ctx = requirePrivateWorkspaceRole(c, "admin");
+    const ctx = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const id = c.req.param("agentId");
     const ok = await mutateStoreAsync((data) => {
       const agent = findAgent(data, id);

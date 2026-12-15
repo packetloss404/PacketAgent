@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import {
   loadStoreAsync,
   mutateStoreAsync,
@@ -45,7 +45,7 @@ export const shareRoutes = new Hono();
 
 shareRoutes.get("/", async (c) => {
   try {
-    const ctx = requirePrivateWorkspaceRole(c, "viewer");
+    const ctx = await requirePrivateWorkspaceRoleAsync(c, "viewer");
     const data = await loadStoreAsync();
     const tokens = data.shareTokens
       .filter((entry) => entry.workspaceId === ctx.workspace.id)
@@ -59,7 +59,7 @@ shareRoutes.get("/", async (c) => {
 
 shareRoutes.post("/", async (c) => {
   try {
-    const ctx = requirePrivateWorkspaceRole(c, "admin");
+    const ctx = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const body = (await c.req.json().catch(() => ({}))) as { scope?: string; expiresAt?: string };
     const scope = (body.scope ?? "overview") as ShareTokenScope;
     if (!VALID_SCOPES.includes(scope)) {
@@ -103,7 +103,7 @@ shareRoutes.post("/", async (c) => {
 
 shareRoutes.delete("/:id", async (c) => {
   try {
-    const ctx = requirePrivateWorkspaceRole(c, "admin");
+    const ctx = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const id = c.req.param("id");
     const ok = await mutateStoreAsync((data) => {
       const t = data.shareTokens.find(

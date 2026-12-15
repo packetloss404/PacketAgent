@@ -226,6 +226,7 @@ export function createPacketPhoneNotificationTransport(
   const loadStore = dependencies.loadStore ?? defaultLoadStore;
   const credentialService = dependencies.credentialService ?? createWorkerCredentialService();
   const network = dependencies.network ?? createWorkerNetworkClient();
+  const now = dependencies.now ?? (() => new Date());
 
   return {
     async deliver(input) {
@@ -249,7 +250,10 @@ export function createPacketPhoneNotificationTransport(
           },
           async (rawConfig) => {
             const config = parsePacketPhoneRouteConfig(rawConfig);
-            const message = buildPacketPhoneMessage(context, input.envelope, config);
+            // Buttons are minted per delivery attempt so retried and redriven
+            // deliveries carry live controls; the idempotency key and the
+            // expectedRevision claim still prevent double application.
+            const message = buildPacketPhoneMessage(context, input.envelope, config, now());
             let response;
             try {
               response = await network.request({
@@ -434,9 +438,10 @@ function buildPacketPhoneMessage(
   context: BoundWorkerContext,
   envelope: WorkerNotificationEnvelope,
   config: PacketPhoneRouteConfig,
+  issuedAt: Date,
 ): PacketPhoneWorkerControlMessage {
   const actions = availableActions(context, config).map((action) => {
-    const claims = makeControlClaims(context, envelope, config, action);
+    const claims = makeControlClaims(context, config, action, issuedAt);
     return {
       action,
       label: actionLabel(action),
@@ -650,11 +655,11 @@ function availableActions(
 
 function makeControlClaims(
   context: BoundWorkerContext,
-  envelope: WorkerNotificationEnvelope,
   config: PacketPhoneRouteConfig,
   action: PacketPhoneControlAction,
+  issuedAt: Date,
 ): PacketPhoneControlClaims {
-  const iat = Math.floor(Date.parse(envelope.time) / 1_000);
+  const iat = Math.floor(issuedAt.getTime() / 1_000);
   const base = {
     v: 1 as const,
     iss: PACKETPHONE_CALLBACK_ISSUER,

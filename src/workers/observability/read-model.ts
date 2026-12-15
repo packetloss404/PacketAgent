@@ -23,7 +23,7 @@ import {
   redactWorkerEvidenceForRead,
 } from "./redaction.js";
 import type { WorkerObservabilityRollup, WorkerObservabilityRollupSet } from "./rollup-types.js";
-import { buildWorkerObservabilityRollups } from "./rollups.js";
+import { buildWorkerObservabilityRollups, buildWorkerRunObservabilityRollup } from "./rollups.js";
 import type {
   WorkerArtifactManifest,
   WorkerEvidenceEntry,
@@ -298,10 +298,17 @@ export function createWorkerOperationsReadModel(
     async getRun(workspaceId, workerRunId, requestedLimit) {
       const data = await readStore(loadStore);
       const secrets = await knownSecretValues(workspaceId);
-      const rollups = buildWorkerObservabilityRollups(data, workspaceId);
       const run = requireRun(data, workspaceId, workerRunId);
+      // Build only this run's rollup instead of every rollup in the workspace.
+      const rollup = buildWorkerRunObservabilityRollup(data, workspaceId, run.id);
+      if (!rollup) {
+        throw new WorkerLifecycleError(
+          "not_found",
+          `Worker observability rollup for ${run.id} was not found.`,
+        );
+      }
       const limit = pageLimit(requestedLimit);
-      const summary = projectRunSummary(data, run, requireRunRollup(rollups, run.id));
+      const summary = projectRunSummary(data, run, rollup);
       const attention = data.workerAttentionRequests
         .filter((record) => record.workspaceId === workspaceId && record.workerRunId === run.id)
         .sort(compareAttention)

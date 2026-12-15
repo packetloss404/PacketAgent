@@ -20,10 +20,8 @@ import {
   getAgentAsync,
   getAgentRunDetailAsync,
   getIntegrationReadinessAsync,
-  getPublicActivationSummary,
   handleInvitationEmailJob,
   INVITATION_EMAIL_JOB_TYPE,
-  listPublicActivationSummaries,
   listAgentRunsAsync,
   listAgentTemplates,
   listAgentsAsync,
@@ -33,6 +31,7 @@ import {
   importAgentBundleAsync,
   retryAgentRun,
   recordRunAsPlaybookAsync,
+  requireAuthenticatedContextAsync,
   runAgent,
   type RunAgentInput,
   updateAgentAsync,
@@ -41,6 +40,7 @@ import {
   validateAgentBundleImportAsync,
 } from "./packetagent-services.js";
 import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
+import { getMemberActivationSummary } from "./services/context.js";
 import { appRoutes } from "./app-routes.js";
 import { workflowRoutes } from "./workflow-routes.js";
 import { apiKeyRoutes } from "./api-key-routes.js";
@@ -191,17 +191,31 @@ app.use("*", accessLogMiddleware());
 app.get("/api/health", (c) => c.json({ ok: true }));
 app.route("/api/health", healthRoutes);
 
+// Activation summaries expose a workspace's stage, risk, and checklist, and
+// reading them may persist the derived read model, so they require a session
+// and only ever cover workspaces the caller belongs to. The list keeps its
+// { summaries } shape but contains just the caller's current workspace.
 app.get("/api/activation", async (c) => {
-  const summaries = await listPublicActivationSummaries();
-  return c.json({ summaries });
+  try {
+    const context = await requirePrivateWorkspaceRoleAsync(c, "viewer");
+    const summary = await getMemberActivationSummary(context.user.id, context.workspace.id);
+    return c.json({ summaries: summary ? [summary] : [] });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
 });
 
 app.get("/api/activation/:workspaceId", async (c) => {
-  const summary = await getPublicActivationSummary(c.req.param("workspaceId"));
-  if (!summary) {
-    return c.json({ error: "not found" }, 404);
+  try {
+    const context = await requireAuthenticatedContextAsync(c);
+    const summary = await getMemberActivationSummary(context.user.id, c.req.param("workspaceId"));
+    if (!summary) {
+      return c.json({ error: "not found" }, 404);
+    }
+    return c.json(summary);
+  } catch (error) {
+    return errorResponse(c, error);
   }
-  return c.json(summary);
 });
 
 app.use("/api/app/*", (c, next) =>
@@ -357,7 +371,10 @@ app.post("/api/app/agents/:agentId/runs", async (c) => {
       await requirePrivateWorkspaceRoleAsync(c, "member"),
       c.req.param("agentId"),
       {
-        triggerKind: body?.triggerKind,
+        // A signed-in caller always starts a manual run. Webhook and schedule
+        // triggers come from their own runtime paths; accepting them here would
+        // skip the manual tool-launch approval gate and record a system actor.
+        triggerKind: "manual",
         inputs,
         toolApproval: body?.toolApproval,
         evaluation: body?.evaluation,
@@ -805,6 +822,10 @@ app.use(
 
 if (existsSync("./web/dist/index.html")) {
   app.use("/*", serveStatic({ root: "./web/dist" }));
+  // A hashed bundle that no longer exists (a tab opened before a redeploy)
+  // must 404, not receive index.html: the client then reloads once instead of
+  // failing a module MIME check.
+  app.get("/assets/*", (c) => c.text("Not found", 404));
   app.get("*", serveStatic({ path: "./web/dist/index.html" }));
 }
 

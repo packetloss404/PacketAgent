@@ -36,6 +36,8 @@ import {
 } from "./workers/package/trust-types.js";
 import {
   PACKET_PRODUCT_SOURCE_IDENTITIES,
+  isSamePacketProductFamily,
+  type PacketProductName,
   WORKER_PACKAGE_CANONICALIZATION,
   WORKER_PACKAGE_DIGEST_ALGORITHM,
   WORKER_PACKAGE_DSSE_PAYLOAD_TYPE,
@@ -107,6 +109,7 @@ export function createWorkerPackageRoutes(
           subjectId: metadata.subjectId,
           ...(metadata.displayName ? { displayName: metadata.displayName } : {}),
           allowedOperations: [...metadata.allowedOperations],
+          allowedCredentialRefs: [...(metadata.allowedCredentialRefs ?? [])],
           requirePackageSignature: metadata.requirePackageSignature,
           status: metadata.status,
           ...(metadata.expiresAt ? { expiresAt: metadata.expiresAt } : {}),
@@ -124,13 +127,17 @@ export function createWorkerPackageRoutes(
             signingKeySchemaVersion: PACKET_PRODUCT_SIGNING_KEY_SCHEMA_VERSION,
             scope: "workspace",
             keyidBinding:
-              "integrity.dsseEnvelope.signatures[].keyid must equal the keyid of an active Ed25519 public key registered in this workspace",
+              "integrity.dsseEnvelope.signatures[].keyid must equal the keyid of an active Ed25519 public key registered in this workspace for the calling credential's product family (PacketBench and PacketADE are one family); keys of other products never verify",
             registration:
               "node --import tsx src/db/cli.ts packet-product-signing-key add --workspace <id> --keyid <id> --public-key-file <spki.pem>",
           },
           activeKeys: (data.packetProductSigningKeys ?? [])
             .filter(
-              (record) => record.workspaceId === context.workspaceId && record.status === "active",
+              (record) =>
+                record.workspaceId === context.workspaceId &&
+                record.status === "active" &&
+                // Only keys that can verify this caller's packages are listed.
+                isSamePacketProductFamily(record.product, context.product),
             )
             .sort((left, right) => left.keyid.localeCompare(right.keyid))
             .map((record) => ({
@@ -165,7 +172,7 @@ export function createWorkerPackageRoutes(
       const status = optionalAttentionStatus(c.req.query("status"));
       const data = await loadStore();
       validateWorkerPersistence(data);
-      requirePackageBoundDeployment(data, context.workspaceId, workerDeploymentId);
+      requirePackageBoundDeployment(data, context.workspaceId, workerDeploymentId, context.product);
       const attention = data.workerAttentionRequests
         .filter(
           (record) =>
@@ -204,7 +211,12 @@ export function createWorkerPackageRoutes(
           `Worker attention request ${attentionRequestId} was not found.`,
         );
       }
-      requirePackageBoundDeployment(data, auth.workspaceId, attention.workerDeploymentId);
+      requirePackageBoundDeployment(
+        data,
+        auth.workspaceId,
+        attention.workerDeploymentId,
+        auth.product,
+      );
       const method =
         decision === "approve_once"
           ? control.approveOnce
@@ -615,14 +627,21 @@ function optionalRunStatus(value: string | undefined): WorkerRunStatus | undefin
   return value as WorkerRunStatus;
 }
 
+/**
+ * A credential only reaches deployments bound by its own Packet-product family
+ * (PacketADE and PacketBench are one family); others are reported as missing.
+ */
 function requirePackageBoundDeployment(
   data: PacketAgentData,
   workspaceId: string,
   workerDeploymentId: string,
+  product: PacketProductName,
 ): void {
   const bound = data.workerPackageDeployments.some(
     (record) =>
-      record.workspaceId === workspaceId && record.workerDeploymentId === workerDeploymentId,
+      record.workspaceId === workspaceId &&
+      record.workerDeploymentId === workerDeploymentId &&
+      isSamePacketProductFamily(record.actor.product, product),
   );
   if (!bound) {
     throw new WorkerLifecycleError(

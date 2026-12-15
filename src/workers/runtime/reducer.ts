@@ -47,7 +47,15 @@ export type WorkerSupervisorEvent =
   | { readonly type: "elapsed.observed"; readonly elapsedMs: number }
   | { readonly type: "iteration.begin" }
   | { readonly type: "provider.plan_succeeded"; readonly result: WorkerRuntimeProviderResult }
-  | { readonly type: "provider.evaluation_charged"; readonly result: WorkerRuntimeProviderResult }
+  | {
+      readonly type: "provider.evaluation_charged";
+      readonly result: WorkerRuntimeProviderResult;
+      /**
+       * The already-paid call returned a matched exit evaluation. Its cost is
+       * recorded, but the provider-cost bound does not discard the completion.
+       */
+      readonly matchedEvaluation?: boolean;
+    }
   | { readonly type: "tool.reserve" }
   | {
       readonly type: "tool.succeeded";
@@ -152,7 +160,7 @@ export function reduceWorkerSupervisor(
       });
     }
     case "provider.evaluation_charged":
-      return chargeProvider(state, event.result.usage.costUsd);
+      return chargeProvider(state, event.result.usage.costUsd, event.matchedEvaluation === true);
     case "tool.reserve": {
       if (state.usage.toolCalls >= state.limits.maxToolCalls) {
         return terminal(state, "budget_exhausted", "tool_call_limit");
@@ -284,13 +292,17 @@ export function parseWorkerEvaluation(
   };
 }
 
-function chargeProvider(state: WorkerSupervisorState, costUsd: number): WorkerSupervisorState {
+function chargeProvider(
+  state: WorkerSupervisorState,
+  costUsd: number,
+  deferCostBound = false,
+): WorkerSupervisorState {
   const providerCostUsd = state.usage.providerCostUsd + Math.max(0, costUsd);
   const next = {
     ...state,
     usage: { ...state.usage, providerCostUsd },
   };
-  return providerCostUsd >= state.limits.maxProviderCostUsd
+  return !deferCostBound && providerCostUsd >= state.limits.maxProviderCostUsd
     ? terminal(next, "budget_exhausted", "provider_cost")
     : next;
 }

@@ -390,6 +390,13 @@ function createDefaultWorkerToolAdapterServices(): WorkerToolAdapterServices {
   };
 }
 
+/**
+ * Node clamps setTimeout delays above 2^31-1 ms to 1 ms, which would turn a long
+ * elapsed-time deadline or retry backoff into an immediate wake-up. Longer
+ * sleeps are chained in chunks no longer than this.
+ */
+export const MAX_WORKER_TIMER_DELAY_MS = 2_147_483_647;
+
 export function createSystemWorkerClock(): WorkerClockPort {
   return {
     now: () => new Date(),
@@ -400,18 +407,26 @@ export function createSystemWorkerClock(): WorkerClockPort {
           reject(abortError(signal));
           return;
         }
-        const timer = setTimeout(
-          () => {
-            signal.removeEventListener("abort", onAbort);
-            resolve();
-          },
-          Math.max(0, ms),
-        );
+        let remaining = Number.isNaN(ms) ? 0 : Math.max(0, ms);
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const onAbort = (): void => {
-          clearTimeout(timer);
+          if (timer !== undefined) clearTimeout(timer);
           reject(abortError(signal));
         };
+        const schedule = (): void => {
+          const delay = Math.min(remaining, MAX_WORKER_TIMER_DELAY_MS);
+          remaining -= delay;
+          timer = setTimeout(() => {
+            if (remaining > 0) {
+              schedule();
+              return;
+            }
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, delay);
+        };
         signal.addEventListener("abort", onAbort, { once: true });
+        schedule();
       });
     },
   };

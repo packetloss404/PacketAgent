@@ -22,7 +22,6 @@
  */
 
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import type {
@@ -34,11 +33,12 @@ import type {
   SandboxStartSpec,
   SandboxSubscription,
 } from "./sandbox-driver.js";
+import { SandboxEventLatch } from "./sandbox-driver.js";
 
 interface DockerHandleInternal extends SandboxHandle {
   containerName: string;
   child: ChildProcessWithoutNullStreams;
-  emitter: EventEmitter;
+  events: SandboxEventLatch;
   killTimer: NodeJS.Timeout | null;
   exited: boolean;
   forcedTimeout: boolean;
@@ -154,12 +154,12 @@ export function createDockerDriver(deps: DockerDriverDeps = {}): SandboxDriver {
         windowsHide: true,
       }) as ChildProcessWithoutNullStreams;
 
-      const emitter = new EventEmitter();
+      const events = new SandboxEventLatch();
       const handle: DockerHandleInternal = {
         sandboxId: containerName,
         containerName,
         child,
-        emitter,
+        events,
         killTimer: null,
         exited: false,
         forcedTimeout: false,
@@ -182,15 +182,15 @@ export function createDockerDriver(deps: DockerDriverDeps = {}): SandboxDriver {
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (data: string) => {
-        emitter.emit("chunk", { stream: "stdout", data });
+        events.chunk({ stream: "stdout", data });
       });
       child.stderr.on("data", (data: string) => {
-        emitter.emit("chunk", { stream: "stderr", data });
+        events.chunk({ stream: "stderr", data });
       });
       child.on("error", (err) => {
         if (handle.exited) return;
         handle.exited = true;
-        emitter.emit("exit", {
+        events.exit({
           exitCode: null,
           signal: null,
           errorMessage: err.message,
@@ -199,7 +199,7 @@ export function createDockerDriver(deps: DockerDriverDeps = {}): SandboxDriver {
       child.on("close", (code, signal) => {
         if (handle.exited) return;
         handle.exited = true;
-        emitter.emit("exit", {
+        events.exit({
           exitCode: typeof code === "number" ? code : null,
           signal: signal ?? null,
           ...(handle.forcedTimeout
@@ -261,15 +261,7 @@ export function createDockerDriver(deps: DockerDriverDeps = {}): SandboxDriver {
       onChunk: SandboxChunkListener,
       onExit: SandboxExitListener,
     ): SandboxSubscription {
-      const internal = handle as DockerHandleInternal;
-      internal.emitter.on("chunk", onChunk);
-      internal.emitter.once("exit", onExit);
-      return {
-        unsubscribe() {
-          internal.emitter.off("chunk", onChunk);
-          internal.emitter.off("exit", onExit);
-        },
-      };
+      return (handle as DockerHandleInternal).events.subscribe(onChunk, onExit);
     },
   };
 }

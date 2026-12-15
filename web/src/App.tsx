@@ -1,15 +1,50 @@
+import { lazy, Suspense } from "react";
 import { Route, Routes } from "react-router-dom";
 import { PublicOnly, RequireOnboarding } from "./components/RouteGuards";
-import AuthPage from "./pages/AuthPage";
-import OnboardingPage from "./pages/Onboarding";
-import NotFoundPage from "./pages/NotFound";
-import PublicSharePage from "./pages/PublicShare";
-import Workbench from "./workbench/Workbench";
 import { BuilderLayout } from "./workbench/BuilderLayout";
-import { BuilderView } from "./workbench/views/builder";
-import { AppPreviewView } from "./workbench/views/app-preview";
+
+// Route-level code splitting: sign-in, onboarding, the Builder, and the
+// Workbench shell each load as their own chunk.
+const AuthPage = lazy(() => import("./pages/AuthPage"));
+const OnboardingPage = lazy(() => import("./pages/Onboarding"));
+const NotFoundPage = lazy(() => import("./pages/NotFound"));
+const PublicSharePage = lazy(() => import("./pages/PublicShare"));
+const Workbench = lazy(() => import("./workbench/Workbench"));
+const BuilderView = lazy(() =>
+  import("./workbench/views/builder").then((m) => ({ default: m.BuilderView })),
+);
+const AppPreviewView = lazy(() =>
+  import("./workbench/views/app-preview").then((m) => ({ default: m.AppPreviewView })),
+);
+
+function RouteLoading() {
+  return (
+    <div className="wb-root">
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          height: "100vh",
+          display: "grid",
+          placeItems: "center",
+          color: "var(--silver-300)",
+        }}
+      >
+        Loading…
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
+  return (
+    <Suspense fallback={<RouteLoading />}>
+      <AppRoutes />
+    </Suspense>
+  );
+}
+
+function AppRoutes() {
   return (
     <Routes>
       <Route
@@ -50,10 +85,23 @@ export default function App() {
         path="/builder/*"
         element={
           <BuilderLayout>
-            <Routes>
-              <Route index element={<BuilderView />} />
-              <Route path="preview/:workspaceId/:appId/*" element={<AppPreviewView />} />
-            </Routes>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{ display: "grid", placeItems: "center", height: "100%" }}
+                  className="muted"
+                >
+                  Loading Builder…
+                </div>
+              }
+            >
+              <Routes>
+                <Route index element={<BuilderView />} />
+                <Route path="preview/:workspaceId/:appId/*" element={<AppPreviewView />} />
+              </Routes>
+            </Suspense>
           </BuilderLayout>
         }
       />

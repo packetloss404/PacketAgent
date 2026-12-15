@@ -9,7 +9,9 @@ const image = `packetagent:r8-verify-${suffix}`;
 const container = `packetagent-r8-verify-${suffix}`;
 
 try {
-  await run("docker", ["build", "--tag", image, "."], 180_000);
+  // A cold CI runner builds web, server and typecheck without cache; allow it.
+  const buildTimeoutMs = Number(process.env.PACKETAGENT_IMAGE_BUILD_TIMEOUT_MS ?? 900_000);
+  await run("docker", ["build", "--tag", image, "."], buildTimeoutMs);
   const inspected = JSON.parse(
     await run("docker", ["image", "inspect", "--format={{json .Config.Cmd}}", image], 30_000),
   );

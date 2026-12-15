@@ -149,7 +149,7 @@ test("public Worker webhook enters the deduplicating activation inbox", async ()
           enabled: true,
           adapter: "http",
           eventType: "release",
-          webhookRef: "hook:route-test",
+          webhookRef: "hook:route-test-AbCdEfGhIjKlMnOpQr",
         },
       ],
     });
@@ -167,7 +167,7 @@ test("public Worker webhook enters the deduplicating activation inbox", async ()
   });
 
   const request = () =>
-    app.request("/api/public/webhooks/workers/hook:route-test", {
+    app.request("/api/public/webhooks/workers/hook:route-test-AbCdEfGhIjKlMnOpQr", {
       method: "POST",
       headers: {
         "content-type": "application/json",

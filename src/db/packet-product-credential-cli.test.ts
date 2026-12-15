@@ -6,6 +6,7 @@ import { PACKET_PRODUCT_OPERATIONS } from "../workers/package/trust-types.js";
 import {
   issuePacketProductCredential,
   parsePacketProductCredentialIssueArgs,
+  parsePacketProductCredentialRefsCsv,
   parsePacketProductOperationsCsv,
 } from "./cli";
 
@@ -196,5 +197,54 @@ test("packet-product-credential issue rejects flags that are missing a value", (
   assert.throws(
     () => parsePacketProductCredentialIssueArgs(["--workspace", "alpha", "--expires-at="]),
     /--expires-at requires a value/,
+  );
+});
+
+test("packet-product-credential issue sets the vault reference ceiling (default none)", async () => {
+  const harness = createHarness();
+  const defaulted = await issuePacketProductCredential(
+    { workspaceId: "alpha" },
+    { trust: harness.trust },
+  );
+  assert.deepEqual(defaulted.credential.allowedCredentialRefs, []);
+
+  const options = parsePacketProductCredentialIssueArgs([
+    "--workspace",
+    "alpha",
+    "--allowed-credential-refs",
+    "vault:release-api, vault:team/deploy-key",
+  ]);
+  assert.deepEqual(options, {
+    workspaceId: "alpha",
+    allowedCredentialRefs: ["vault:release-api", "vault:team/deploy-key"],
+  });
+  const scoped = await issuePacketProductCredential(options, { trust: harness.trust });
+  assert.deepEqual(scoped.credential.allowedCredentialRefs, [
+    "vault:release-api",
+    "vault:team/deploy-key",
+  ]);
+  const persisted = harness.data.packetProductCredentials.find(
+    (record) => record.id === scoped.credential.id,
+  );
+  assert.deepEqual(persisted?.allowedCredentialRefs, [
+    "vault:release-api",
+    "vault:team/deploy-key",
+  ]);
+
+  assert.throws(
+    () => parsePacketProductCredentialRefsCsv("vault:ok,sk-live-raw-secret"),
+    /opaque vault:<name> references \(invalid: 1\)/,
+  );
+  assert.throws(() => parsePacketProductCredentialRefsCsv(" , "), /comma-separated list/);
+  assert.throws(() => parsePacketProductCredentialRefsCsv("vault:a,vault:a"), /must not repeat/);
+  assert.throws(
+    () =>
+      parsePacketProductCredentialIssueArgs([
+        "--workspace",
+        "alpha",
+        "--allowed-credential-refs",
+        "--require-signature",
+      ]),
+    /--allowed-credential-refs requires a value/,
   );
 });

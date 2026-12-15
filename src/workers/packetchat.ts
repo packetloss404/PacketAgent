@@ -320,7 +320,9 @@ export function parsePacketChatRouteConfig(raw: string): PacketChatRouteConfig {
     60,
     15 * 60,
   );
-  assertHttpUrl(endpoint);
+  // The route carries a bearer token and signed callback tokens, so both the
+  // delivery endpoint and the callback origin must use TLS.
+  assertHttpsUrl(endpoint);
   assertCallbackBaseUrl(callbackBaseUrl);
   const callbackSecretBytes = Buffer.byteLength(callbackSecret, "utf8");
   if (callbackSecretBytes < 32 || callbackSecretBytes > 4_096) {
@@ -706,8 +708,15 @@ function assertHttpUrl(value: string): void {
   }
 }
 
-function assertCallbackBaseUrl(value: string): void {
+function assertHttpsUrl(value: string): void {
   assertHttpUrl(value);
+  if (new URL(value).protocol !== "https:") {
+    throw new Error("PacketChat route configuration is invalid.");
+  }
+}
+
+function assertCallbackBaseUrl(value: string): void {
+  assertHttpsUrl(value);
   const url = new URL(value);
   if ((url.pathname !== "" && url.pathname !== "/") || url.search || url.hash) {
     throw new Error("PacketChat route configuration is invalid.");

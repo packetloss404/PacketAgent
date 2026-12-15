@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import {
   listApiKeysForWorkspaceAsync,
   removeApiKeyForWorkspaceAsync,
@@ -30,7 +30,7 @@ export const apiKeyRoutes = new Hono();
 
 apiKeyRoutes.get("/", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "viewer");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "viewer");
     return c.json({ apiKeys: await listApiKeysForWorkspaceAsync(workspace.id) });
   } catch (error) {
     return errorResponse(c, error);
@@ -39,7 +39,7 @@ apiKeyRoutes.get("/", async (c) => {
 
 apiKeyRoutes.post("/", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "admin");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const body = (await c.req.json().catch(() => ({}))) as Partial<{
       provider: string;
       label: string;
@@ -67,7 +67,7 @@ apiKeyRoutes.post("/", async (c) => {
 
 apiKeyRoutes.delete("/:id", async (c) => {
   try {
-    const { workspace } = requirePrivateWorkspaceRole(c, "admin");
+    const { workspace } = await requirePrivateWorkspaceRoleAsync(c, "admin");
     const removed = await removeApiKeyForWorkspaceAsync(c.req.param("id"), workspace.id);
     if (!removed) return errorResponse(c, httpError(404, "api key not found"));
     return c.json({ ok: true });

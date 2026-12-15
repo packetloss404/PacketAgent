@@ -26,6 +26,7 @@ import {
 import {
   WORKER_PACKAGE_DSSE_PAYLOAD_TYPE,
   isPacketProductName,
+  isSamePacketProductFamily,
   type PacketProductName,
   type WorkerPackage,
   type WorkerPackageDsseSignature,
@@ -44,6 +45,12 @@ const ED25519_SIGNATURE_BYTES = 64;
  */
 export interface PacketProductSignatureVerificationInput extends WorkerPackageSignatureVerificationInput {
   readonly workspaceId: string;
+  /**
+   * Authenticated Packet product submitting the package. When present, only
+   * keys registered for the same product family (PacketADE and PacketBench are
+   * one family) verify, so one product cannot vouch for another's packages.
+   */
+  readonly product?: PacketProductName;
 }
 
 export type PacketProductSignatureVerifier = (
@@ -174,6 +181,9 @@ export function createStoreSignatureVerifier(
         record.algorithm === PACKET_PRODUCT_SIGNING_KEY_ALGORITHM,
     );
     if (!key) return false;
+    if (input.product !== undefined && !isSamePacketProductFamily(key.product, input.product)) {
+      return false;
+    }
 
     let publicKey: KeyObject;
     try {

@@ -466,7 +466,10 @@ function approvalInput(
     expectedRunRevision: acquisition.context.run.revision,
     expectedCheckpointSequence,
     fencingToken: acquisition.lease.fencingToken,
-    cursor: state.cursor,
+    // A resumed supervisor restores its cursor (and iteration) from the checkpoint.
+    cursor: acquisition.context.checkpoint
+      ? { ...state.cursor, iteration: acquisition.context.checkpoint.cursor.iteration }
+      : state.cursor,
     budgetUsage: state.usage,
     workingMemory: snapshotWorkerSupervisorState(state),
     completedActionIds: state.completedActionIds,

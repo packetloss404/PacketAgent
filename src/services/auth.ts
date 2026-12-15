@@ -2,12 +2,15 @@ import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { buildActivationSummaryCard } from "../activation/view-model";
 import {
+  clearStoreCache,
   findSessionByIdIndexed,
+  findSessionByIdIndexedAsync,
   loadStore,
   loadStoreAsync,
   mutateStore,
   mutateStoreAsync,
   recordActivity,
+  resolvePacketAgentStoreMode,
   upsertWorkspaceMembership,
 } from "../packetagent-store";
 import {
@@ -45,12 +48,14 @@ export function register(input: {
     throw httpError(400, "display name must be at least 2 characters");
 
   return mutateStore((data) => {
+    // Same gate as registerAsync: this variant is exported, so it must not
+    // become a way around the invite-only policy. Admission runs before the
+    // existence check so a caller who is not admitted cannot learn whether an
+    // address already has an account.
+    admitRegistration(data, email, input.invitationToken);
     if (data.users.some((user) => normalizeEmail(user.email) === email)) {
       throw httpError(409, "an account with that email already exists");
     }
-    // Same gate as registerAsync: this variant is exported, so it must not
-    // become a way around the invite-only policy.
-    admitRegistration(data, email, input.invitationToken);
 
     const timestamp = now();
     const userId = generateId();
@@ -139,12 +144,14 @@ export async function registerAsync(input: {
     throw httpError(400, "display name must be at least 2 characters");
 
   return mutateStoreAsync((data) => {
+    // Gate before any record is created and before the existence check: an
+    // invite-only instance must not be usable to enumerate addresses (a caller
+    // who is not admitted gets the same 403 whether or not the account exists)
+    // or to create orphaned users.
+    const admission = admitRegistration(data, email, input.invitationToken);
     if (data.users.some((user) => normalizeEmail(user.email) === email)) {
       throw httpError(409, "an account with that email already exists");
     }
-    // Gate before any record is created: an invite-only instance must not be
-    // usable to enumerate addresses or to create orphaned users.
-    const admission = admitRegistration(data, email, input.invitationToken);
 
     const timestamp = now();
     const userId = generateId();
@@ -321,18 +328,76 @@ export function restoreSession(c: Context): AuthenticatedContext | null {
   return context;
 }
 
+/**
+ * How stale a session's lastAccessedAt may get before an authenticated request
+ * writes it again. lastAccessedAt is informational (expiry is driven only by
+ * expiresAt), so refreshing it on every request would turn every read into a
+ * full-store write transaction.
+ */
+export const SESSION_LAST_ACCESS_WRITE_INTERVAL_MS = 5 * 60_000;
+
+export function sessionLastAccessRefreshDue(
+  lastAccessedAt: string | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  const last = lastAccessedAt ? Date.parse(lastAccessedAt) : Number.NaN;
+  if (!Number.isFinite(last)) return true;
+  return nowMs - last >= SESSION_LAST_ACCESS_WRITE_INTERVAL_MS;
+}
+
+function usesManagedDatabaseStore(): boolean {
+  const resolution = resolvePacketAgentStoreMode();
+  return (
+    resolution.mode === "managed" ||
+    resolution.mode === "postgres" ||
+    resolution.managedDatabaseUrlKeys.length > 0
+  );
+}
+
 export async function restoreSessionAsync(c: Context): Promise<AuthenticatedContext | null> {
   const parsed = parseSessionCookieValue(getCookie(c, SESSION_COOKIE_NAME) ?? "");
   if (!parsed) return null;
 
-  return mutateStoreAsync((data) => {
-    const session = data.sessions.find((entry) => entry.id === parsed.sessionId);
-    if (!session) return null;
-    if (session.secretHash !== hashSessionSecret(parsed.secret)) return null;
-    if (new Date(session.expiresAt).getTime() <= Date.now()) return null;
-    session.lastAccessedAt = now();
-    return buildAuthenticatedContext(data, session.userId);
-  });
+  // The managed document store may be shared by several processes; read it
+  // through so a session revoked elsewhere is not honored from a stale cache.
+  // SQLite resolves the session with an indexed read straight from the
+  // database, and loadStoreAsync revalidates its SQLite cache against the
+  // database files, so the user, membership and role below reflect writes
+  // committed by other processes sharing the file (multi-node scheduler)
+  // without a write per request. JSON mode is single-process.
+  if (usesManagedDatabaseStore()) clearStoreCache();
+
+  const session = await findSessionByIdIndexedAsync(parsed.sessionId);
+  if (!session) return null;
+  if (session.secretHash !== hashSessionSecret(parsed.secret)) return null;
+  if (new Date(session.expiresAt).getTime() <= Date.now()) return null;
+
+  let data = await loadStoreAsync();
+  if (!data.users.some((user) => user.id === session.userId)) {
+    // The session row is authoritative; a cached snapshot that predates the
+    // user (e.g. written by another process) is refreshed once.
+    clearStoreCache();
+    data = await loadStoreAsync();
+  }
+  const context = buildAuthenticatedContext(data, session.userId);
+
+  if (sessionLastAccessRefreshDue(session.lastAccessedAt)) {
+    await refreshSessionLastAccess(session.id);
+  }
+  return context;
+}
+
+async function refreshSessionLastAccess(sessionId: string): Promise<void> {
+  try {
+    await mutateStoreAsync((data) => {
+      const live = data.sessions.find((entry) => entry.id === sessionId);
+      // Re-check inside the transaction so concurrent requests write once.
+      if (live && sessionLastAccessRefreshDue(live.lastAccessedAt)) live.lastAccessedAt = now();
+    });
+  } catch {
+    // lastAccessedAt is informational; failing to record it (for example a
+    // busy database) must not fail an otherwise valid authenticated request.
+  }
 }
 
 export async function getPrivateBootstrap(context: AuthenticatedContext) {

@@ -183,8 +183,10 @@
   text-transform: uppercase;
   letter-spacing: 0.1em;
 }
-.wb-root.wb-root.wb-root .ws-chev {
-  color: var(--silver-400);
+.wb-root.wb-root.wb-root .ws-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wb-root.wb-root.wb-root .nav-search {
@@ -280,16 +282,43 @@
 .wb-root.wb-root.wb-root .sidebar-foot {
   padding: 10px 12px;
   border-top: 1px solid var(--line);
+}
+.wb-root.wb-root.wb-root .sidebar-user {
   display: flex;
   align-items: center;
   gap: 10px;
-  width: 100%;
-  background: transparent;
-  border-right: 0;
-  border-bottom: 0;
-  border-left: 0;
-  text-align: left;
-  color: inherit;
+}
+.wb-root.wb-root.wb-root .sidebar-user .user-name,
+.wb-root.wb-root.wb-root .sidebar-user .user-mail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-root.wb-root.wb-root .sign-out-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.wb-root.wb-root.wb-root .sign-out-error {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+.wb-root.wb-root.wb-root .sidebar-close {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--silver-200);
+}
+.wb-root.wb-root.wb-root .sidebar-close:hover {
+  border-color: var(--line-2);
+  color: var(--silver-50);
 }
 .wb-root.wb-root.wb-root .avatar {
   width: 28px;
@@ -337,6 +366,22 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.wb-root.wb-root.wb-root .crumb > span {
+  white-space: nowrap;
+}
+.wb-root.wb-root.wb-root .crumb .trail {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-root.wb-root.wb-root .crumb .here {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wb-root.wb-root.wb-root .crumb .sep {
   color: var(--silver-500);
@@ -349,6 +394,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 .wb-root.wb-root.wb-root .top-btn {
   background: var(--panel);
@@ -369,8 +415,65 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: var(--silver-400);
+}
+.wb-root.wb-root.wb-root .top-btn .dot[data-tone="good"] {
   background: var(--green);
   box-shadow: 0 0 8px var(--green-glow);
+}
+.wb-root.wb-root.wb-root .top-btn .dot[data-tone="warn"] {
+  background: var(--warn);
+}
+.wb-root.wb-root.wb-root .top-btn .dot[data-tone="danger"] {
+  background: var(--danger);
+}
+
+/* Compact bar with the navigation toggle; only rendered below the drawer breakpoint. */
+.wb-root.wb-root.wb-root .mobile-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-elev);
+}
+.wb-root.wb-root.wb-root .mobile-bar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.wb-root.wb-root.wb-root .mobile-bar-brand .brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+.wb-root.wb-root.wb-root .mobile-bar-brand .brand-name {
+  font-size: 14px;
+}
+.wb-root.wb-root.wb-root .mobile-bar-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--silver-100);
+}
+.wb-root.wb-root.wb-root .mobile-bar-btn:hover {
+  border-color: var(--line-2);
+  color: var(--silver-50);
+}
+.wb-root.wb-root.wb-root .nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(5, 7, 8, 0.6);
 }
 
 .wb-root.wb-root.wb-root .view {
@@ -421,6 +524,51 @@
   padding: 5px 10px;
   font-size: 12px;
   border-radius: 6px;
+}
+.wb-root.wb-root.wb-root .btn-danger {
+  background: rgba(242, 107, 92, 0.12);
+  border-color: rgba(242, 107, 92, 0.55);
+  color: #ffb3aa;
+  font-weight: 600;
+}
+.wb-root.wb-root.wb-root .btn-danger:hover {
+  background: rgba(242, 107, 92, 0.2);
+  border-color: var(--danger);
+}
+.wb-root.wb-root.wb-root .btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Shared confirmation for destructive actions (components/ConfirmDialog.tsx). */
+.wb-root.wb-root.wb-root .confirm-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--silver-100);
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+}
+.wb-root.wb-root.wb-root .confirm-dialog::backdrop {
+  background: rgba(5, 7, 8, 0.65);
+}
+.wb-root.wb-root.wb-root .confirm-dialog-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--silver-50);
+}
+.wb-root.wb-root.wb-root .confirm-dialog-body {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--silver-300);
+}
+.wb-root.wb-root.wb-root .confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
 }
 
 .wb-root.wb-root.wb-root .pill {
@@ -578,6 +726,13 @@
   height: 48px;
   flex-shrink: 0;
   align-items: stretch;
+  overflow-x: auto;
+}
+.wb-root.wb-root.wb-root .tabbar .tab {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.wb-root.wb-root.wb-root .tabbar {
   overflow-x: auto;
 }
 
@@ -759,4 +914,166 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* Agent bundle import (views/agents.tsx): native modal <dialog>. */
+.wb-root.wb-root.wb-root .agent-import-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 20px;
+  color: var(--silver-100);
+}
+.wb-root.wb-root.wb-root .agent-import-dialog::backdrop {
+  background: rgba(4, 8, 12, 0.78);
+}
+
+/* Command palette (CommandPalette.tsx): native modal <dialog>. */
+.wb-root.wb-root.wb-root .wb-palette {
+  width: min(640px, 92vw);
+  max-width: none;
+  max-height: 70vh;
+  margin: 12vh auto auto;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--silver-100);
+  box-shadow:
+    0 30px 80px -20px rgba(0, 0, 0, 0.6),
+    0 0 0 1px var(--line-2);
+  overflow: hidden;
+}
+.wb-root.wb-root.wb-root .wb-palette[open] {
+  display: flex;
+}
+.wb-root.wb-root.wb-root .wb-palette::backdrop {
+  background: rgba(6, 7, 8, 0.65);
+  backdrop-filter: blur(4px);
+}
+.wb-root.wb-root.wb-root .wb-palette-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+.wb-root.wb-root.wb-root .wb-palette-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.wb-root.wb-root.wb-root .wb-palette-list {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.wb-root.wb-root.wb-root .wb-palette-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+.wb-root.wb-root.wb-root .wb-palette-option.active {
+  background: var(--bg-elev);
+  border-left-color: var(--green);
+}
+.wb-root.wb-root.wb-root .wb-palette-icon {
+  flex-shrink: 0;
+  color: var(--silver-300);
+}
+.wb-root.wb-root.wb-root .wb-palette-option.active .wb-palette-icon {
+  color: var(--green);
+}
+.wb-root.wb-root.wb-root .wb-palette-foot {
+  display: flex;
+  gap: 14px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+/* Dashboard two-column split (recent agents | activation); stacks on small screens. */
+.wb-root.wb-root.wb-root .dash-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Small screens: the sidebar becomes an off-canvas drawer and the main    */
+/* column takes the full width. Keep 860px in sync with use-media-query.ts. */
+/* ---------------------------------------------------------------------- */
+@media (max-width: 859px) {
+  .wb-root.wb-root.wb-root .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wb-root.wb-root.wb-root .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 50;
+    width: min(280px, 86vw);
+    /* Short or landscape phones: keep the nav and sign-out reachable. */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 0.18s ease,
+      visibility 0s linear 0.18s;
+    box-shadow: 24px 0 60px -30px rgba(0, 0, 0, 0.8);
+  }
+  .wb-root.wb-root.wb-root .sidebar.open {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.18s ease;
+  }
+  .wb-root.wb-root.wb-root .topbar {
+    height: auto;
+    min-height: 48px;
+    padding: 8px 14px;
+    gap: 8px 10px;
+    flex-wrap: wrap;
+  }
+  .wb-root.wb-root.wb-root .crumb {
+    flex: 1 1 120px;
+  }
+  /* Only the current crumb fits on a phone. */
+  .wb-root.wb-root.wb-root .crumb .trail,
+  .wb-root.wb-root.wb-root .crumb .sep {
+    display: none;
+  }
+  .wb-root.wb-root.wb-root .topbar-actions {
+    flex-shrink: 1;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .wb-root.wb-root.wb-root .top-btn-label {
+    display: none;
+  }
+  .wb-root.wb-root.wb-root .top-btn {
+    padding: 6px 9px;
+  }
+  .wb-root.wb-root.wb-root .tabbar {
+    padding: 0 10px;
+  }
+  .wb-root.wb-root.wb-root .dash-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 859px) and (prefers-reduced-motion: reduce) {
+  .wb-root.wb-root.wb-root .sidebar,
+  .wb-root.wb-root.wb-root .sidebar.open {
+    transition: none;
+  }
 }

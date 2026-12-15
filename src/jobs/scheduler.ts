@@ -266,33 +266,7 @@ export class JobScheduler {
         result,
         completedAt: new Date().toISOString(),
       });
-      if (job.cron) {
-        let next: Date;
-        try {
-          const timezone =
-            job.type === "worker.activate.cron" && typeof job.payload.timezone === "string"
-              ? job.payload.timezone
-              : undefined;
-          next = timezone
-            ? nextAfterInTimezone(job.cron, new Date(), timezone)
-            : nextAfter(job.cron, new Date());
-        } catch (cronError) {
-          // Invalid cron expression: stop recurring (terminal, not transient).
-          console.warn(
-            `scheduler: stopping recurrence for job ${job.id}; invalid cron expression (${redactedErrorMessage(cronError)})`,
-          );
-          return;
-        }
-        try {
-          await enqueueRecurringJobAsync(job, next.toISOString());
-        } catch (enqueueError) {
-          // Transient store failure: surface it rather than silently dropping the
-          // schedule, which would stop recurrence forever.
-          console.warn(
-            `scheduler: failed to re-enqueue recurring job ${job.id} (${redactedErrorMessage(enqueueError)})`,
-          );
-        }
-      }
+      await this.enqueueNextOccurrence(job);
     } catch (error) {
       // Failure-handling itself awaits store writes; if those reject the rejection
       // would otherwise escape this async method and (with Node's default
@@ -342,6 +316,10 @@ export class JobScheduler {
             error: redactedErrorMessage(error),
             completedAt: new Date().toISOString(),
           });
+          // A failed occurrence must not end the schedule: recurring
+          // maintenance (cron projection, retention) would otherwise stop until
+          // restart. Only an explicit cancel stops recurrence.
+          await this.enqueueNextOccurrence(job);
         }
       } catch (storeError) {
         console.warn(
@@ -351,6 +329,36 @@ export class JobScheduler {
     } finally {
       clearInterval(cancelWatcher);
       this.inFlight.delete(job.id);
+    }
+  }
+
+  /** Schedules the next occurrence of a recurring (cron) job; no-op for one-shot jobs. */
+  private async enqueueNextOccurrence(job: JobRecord): Promise<void> {
+    if (!job.cron) return;
+    let next: Date;
+    try {
+      const timezone =
+        job.type === "worker.activate.cron" && typeof job.payload.timezone === "string"
+          ? job.payload.timezone
+          : undefined;
+      next = timezone
+        ? nextAfterInTimezone(job.cron, new Date(), timezone)
+        : nextAfter(job.cron, new Date());
+    } catch (cronError) {
+      // Invalid cron expression: stop recurring (terminal, not transient).
+      console.warn(
+        `scheduler: stopping recurrence for job ${job.id}; invalid cron expression (${redactedErrorMessage(cronError)})`,
+      );
+      return;
+    }
+    try {
+      await enqueueRecurringJobAsync(job, next.toISOString());
+    } catch (enqueueError) {
+      // Transient store failure: surface it rather than silently dropping the
+      // schedule, which would stop recurrence forever.
+      console.warn(
+        `scheduler: failed to re-enqueue recurring job ${job.id} (${redactedErrorMessage(enqueueError)})`,
+      );
     }
   }
 

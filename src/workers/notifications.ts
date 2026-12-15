@@ -326,34 +326,14 @@ export function createWorkerNotificationService(
         events: [claim.outbox.event],
       };
       const startedAt = now().getTime();
+      let delivered: Awaited<ReturnType<WorkerNotificationTransport["deliver"]>>;
       try {
-        const delivered = await transport.deliver({
+        delivered = await transport.deliver({
           route,
           envelope: claim.outbox.envelope,
           idempotencyKey: claim.outbox.idempotencyKey,
           signal: input.signal ?? new AbortController().signal,
         });
-        const completedAt = now();
-        const result = await mutateStore((data) => {
-          validateWorkerPersistence(data);
-          const current = requireMatchingAttempt(data, claim.outbox);
-          const metadata = normalizeDeliveryMetadata(
-            delivered.metadata,
-            route.kind,
-            Math.max(0, completedAt.getTime() - startedAt),
-          );
-          const next = replaceOutbox(data, current, {
-            status: "delivered",
-            deliveredAt: completedAt.toISOString(),
-            deliveryReference: redactSensitiveString(delivered.deliveryReference),
-            deliveryMetadata: metadata,
-            lastFailureCode: undefined,
-            updatedAt: completedAt.toISOString(),
-          });
-          validateWorkerPersistence(data);
-          return next;
-        });
-        return { disposition: "delivered", outbox: clone(result) };
       } catch (error) {
         const failure =
           error instanceof WorkerNotificationDeliveryError
@@ -393,6 +373,32 @@ export function createWorkerNotificationService(
           outbox: clone(result.outbox),
         };
       }
+
+      // Only transport.deliver failures are transport errors. The provider has
+      // accepted the message at this point, so a store commit failure must
+      // propagate rather than be recorded as a retryable send failure that
+      // would deliver the notification again.
+      const completedAt = now();
+      const result = await mutateStore((data) => {
+        validateWorkerPersistence(data);
+        const current = requireMatchingAttempt(data, claim.outbox);
+        const metadata = normalizeDeliveryMetadata(
+          delivered.metadata,
+          route.kind,
+          Math.max(0, completedAt.getTime() - startedAt),
+        );
+        const next = replaceOutbox(data, current, {
+          status: "delivered",
+          deliveredAt: completedAt.toISOString(),
+          deliveryReference: redactSensitiveString(delivered.deliveryReference),
+          deliveryMetadata: metadata,
+          lastFailureCode: undefined,
+          updatedAt: completedAt.toISOString(),
+        });
+        validateWorkerPersistence(data);
+        return next;
+      });
+      return { disposition: "delivered", outbox: clone(result) };
     },
     async redrive(input) {
       const timestamp = now();

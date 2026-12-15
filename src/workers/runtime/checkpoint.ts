@@ -33,6 +33,9 @@ export function snapshotWorkerSupervisorState(state: WorkerSupervisorState): Jso
       id: call.id,
       name: call.name,
       input: asJsonObject(redactSensitiveValue(call.input)),
+      ...(call.providerToolCallId !== undefined
+        ? { providerToolCallId: call.providerToolCallId }
+        : {}),
     })),
     toolResults: state.toolResults.map((result) => ({
       callId: result.callId,
@@ -190,7 +193,8 @@ function parseToolCalls(value: unknown, checkpointId: string): WorkerRuntimeTool
       !isRecord(entry) ||
       typeof entry.id !== "string" ||
       typeof entry.name !== "string" ||
-      !isRecord(entry.input)
+      !isRecord(entry.input) ||
+      (entry.providerToolCallId !== undefined && typeof entry.providerToolCallId !== "string")
     ) {
       throw new WorkerCheckpointRecoveryError(
         `Checkpoint ${checkpointId} contains an invalid pending tool.`,
@@ -200,6 +204,9 @@ function parseToolCalls(value: unknown, checkpointId: string): WorkerRuntimeTool
       id: entry.id,
       name: entry.name,
       input: asJsonObject(entry.input),
+      ...(typeof entry.providerToolCallId === "string"
+        ? { providerToolCallId: entry.providerToolCallId }
+        : {}),
     };
   });
 }

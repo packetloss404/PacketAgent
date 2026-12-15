@@ -1,4 +1,8 @@
+import { useState } from "react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { I } from "../icons";
+import { archiveAgentCopy, removeWebhookCopy, rotateWebhookCopy } from "../confirm-copy";
+import { CopyTextButton } from "../CopyTextButton";
 import { Topbar } from "../Shell";
 import { triggerLabel, TRIGGER_KINDS } from "@/lib/agent-runtime";
 import { InputSchemaEditor, MemoryEditor, ToolPicker } from "./agent-editor/contract-editors";
@@ -12,7 +16,10 @@ function webhookOrigin(): string {
   return typeof window === "undefined" ? "" : window.location.origin;
 }
 
+type PendingAgentAction = "archive" | "rotate-webhook" | "remove-webhook";
+
 export function AgentEditorView() {
+  const [pendingAction, setPendingAction] = useState<PendingAgentAction | null>(null);
   const {
     isNew,
     canManageAgent,
@@ -73,6 +80,28 @@ export function AgentEditorView() {
     setExpandedRun,
     setPlaybookReviewRunId,
   } = useAgentEditorController();
+  const agentName = agent?.name ?? "this agent";
+  const pendingCopy =
+    pendingAction === "archive"
+      ? archiveAgentCopy(agentName)
+      : pendingAction === "rotate-webhook"
+        ? rotateWebhookCopy(agentName)
+        : pendingAction === "remove-webhook"
+          ? removeWebhookCopy(agentName)
+          : null;
+  const confirmPendingAction = () => {
+    const action =
+      pendingAction === "archive"
+        ? archive
+        : pendingAction === "rotate-webhook"
+          ? rotateWebhook
+          : pendingAction === "remove-webhook"
+            ? removeWebhook
+            : null;
+    if (!action) return;
+    void action().finally(() => setPendingAction(null));
+  };
+  const webhookUrl = `${webhookOrigin()}/api/public/webhooks/agents/${webhookPathToken ?? "[redacted]"}`;
   return (
     <>
       <Topbar
@@ -113,9 +142,7 @@ export function AgentEditorView() {
                 <button
                   type="button"
                   className="top-btn"
-                  onClick={() => {
-                    void archive();
-                  }}
+                  onClick={() => setPendingAction("archive")}
                   disabled={saving}
                 >
                   <I.trash size={13} /> Archive
@@ -332,9 +359,16 @@ export function AgentEditorView() {
                               wordBreak: "break-all",
                             }}
                           >
-                            POST {webhookOrigin()}/api/public/webhooks/agents/
-                            {webhookPathToken ?? "[redacted]"}
+                            POST {webhookUrl}
                           </div>
+                          {agent?.webhookToken ? (
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <CopyTextButton text={webhookUrl} label="Copy webhook URL" />
+                              <span className="mono" style={{ fontSize: 10, color: "var(--warn)" }}>
+                                Copy it now: only a masked preview is shown after refresh.
+                              </span>
+                            </div>
+                          ) : null}
                           <p className="mono muted" style={{ fontSize: 10 }}>
                             Body is forwarded as the run's `inputs`. Trigger kind = webhook. Full
                             token is only shown immediately after rotation.
@@ -343,9 +377,7 @@ export function AgentEditorView() {
                             <button
                               type="button"
                               className="btn btn-sm"
-                              onClick={() => {
-                                void rotateWebhook();
-                              }}
+                              onClick={() => setPendingAction("rotate-webhook")}
                               disabled={webhookBusy}
                             >
                               <I.refresh size={11} /> Rotate token
@@ -353,9 +385,7 @@ export function AgentEditorView() {
                             <button
                               type="button"
                               className="btn btn-sm"
-                              onClick={() => {
-                                void removeWebhook();
-                              }}
+                              onClick={() => setPendingAction("remove-webhook")}
                               disabled={webhookBusy}
                               style={{ color: "var(--danger)" }}
                             >
@@ -543,6 +573,15 @@ export function AgentEditorView() {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={pendingCopy !== null}
+        title={pendingCopy?.title ?? ""}
+        description={pendingCopy?.description}
+        confirmLabel={pendingCopy?.confirmLabel}
+        busy={saving || webhookBusy}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={confirmPendingAction}
+      />
     </>
   );
 }

@@ -20,12 +20,15 @@ import {
   type PacketProductSignatureVerifier,
 } from "./signing-keys.js";
 import {
+  MAX_PACKET_PRODUCT_ALLOWED_CREDENTIAL_REFS,
   PACKET_PRODUCT_CREDENTIAL_SCHEMA_VERSION,
   PACKET_PRODUCT_OPERATIONS,
   WORKER_PACKAGE_RECEIPT_SCHEMA_VERSION,
   assertValidPacketProductCredentialRecord,
   assertValidWorkerPackageReceipt,
+  isValidPacketProductCredentialRef,
   packetProductCredentialMetadata,
+  packetProductCredentialRefCeiling,
   type PacketProductCredentialMetadata,
   type PacketProductCredentialRecord,
   type PacketProductOperation,
@@ -33,6 +36,7 @@ import {
 } from "./trust-types.js";
 import {
   isPacketProductName,
+  isSamePacketProductFamily,
   type PacketProductName,
   type WorkerPackage,
   type WorkerPackageSignatureVerificationInput,
@@ -60,6 +64,8 @@ export type PacketProductTrustErrorCode =
   | "invalid_input"
   | "invalid_package"
   | "capability_rejected"
+  | "credential_ref_rejected"
+  | "provenance_rejected"
   | "idempotency_mismatch"
   | "package_conflict";
 
@@ -88,6 +94,11 @@ export interface PacketProductAuthContext {
   };
   readonly operation: PacketProductOperation;
   readonly requirePackageSignature: boolean;
+  /**
+   * Operator-set ceiling of `vault:` references packages accepted through
+   * this credential may declare. Empty means none.
+   */
+  readonly allowedCredentialRefs: readonly string[];
 }
 
 export interface IssuePacketProductCredentialInput {
@@ -100,6 +111,12 @@ export interface IssuePacketProductCredentialInput {
   readonly subjectId: string;
   readonly displayName?: string;
   readonly allowedOperations: readonly PacketProductOperation[];
+  /**
+   * Operator-set ceiling of opaque `vault:` references that packages accepted
+   * through this credential may bind. Omitted or empty means none: packages
+   * declaring any `worker.content.credentialRefs` are rejected.
+   */
+  readonly allowedCredentialRefs?: readonly string[];
   readonly requirePackageSignature?: boolean;
   readonly expiresAt?: string;
   readonly createdBy: WorkerActorReference;
@@ -197,6 +214,7 @@ export function createPacketProductTrustService(
       throw trustError("invalid_input", "product must be a supported Packet-product identity.");
     }
     const allowedOperations = validateOperations(input.allowedOperations);
+    const allowedCredentialRefs = validateCredentialRefCeiling(input.allowedCredentialRefs);
     const timestamp = now();
     if (
       input.expiresAt !== undefined &&
@@ -228,6 +246,7 @@ export function createPacketProductTrustService(
       ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
       tokenDigest: digestPacketProductToken(credentialId, secret),
       allowedOperations,
+      allowedCredentialRefs,
       requirePackageSignature: input.requirePackageSignature ?? false,
       status: "active",
       createdBy: structuredClone(input.createdBy),
@@ -262,6 +281,7 @@ export function createPacketProductTrustService(
           credentialId: record.id,
           subjectId: record.subjectId,
           signatureRequired: record.requirePackageSignature,
+          allowedCredentialRefCount: allowedCredentialRefs.length,
         },
       });
     });
@@ -405,7 +425,11 @@ export function createPacketProductTrustService(
     const verification = await verifyWorkerPackage(input.workerPackage, {
       requireSignature: context.requirePackageSignature,
       verifySignature: (signature) =>
-        verifySignature({ ...signature, workspaceId: context.workspaceId }),
+        verifySignature({
+          ...signature,
+          workspaceId: context.workspaceId,
+          product: context.product,
+        }),
     });
     if (!verification.ok) {
       await recordPackageOutcome(
@@ -427,6 +451,54 @@ export function createPacketProductTrustService(
         400,
         { issues: verification.issues },
       );
+    }
+
+    const provenanceIssues = packageProvenanceIssues(verification.value, context.product);
+    if (provenanceIssues.length > 0) {
+      await recordPackageOutcome(
+        mutateStore,
+        generateId,
+        context,
+        now(),
+        "worker_package.rejected",
+        {
+          title: "Packet-product WorkerPackage rejected",
+          reason: "provenance_product_mismatch",
+          issueCount: provenanceIssues.length,
+          firstIssueCode: provenanceIssues[0]?.code ?? null,
+          packageId: verification.value.packageId,
+          packageVersion: verification.value.packageVersion,
+        },
+      );
+      throw new PacketProductTrustError(
+        "provenance_rejected",
+        "WorkerPackage provenance does not match the authenticated Packet product.",
+        403,
+        { issues: provenanceIssues },
+      );
+    }
+
+    const credentialRefIssues = credentialRefCeilingIssues(
+      verification.value,
+      context.allowedCredentialRefs,
+    );
+    if (credentialRefIssues.length > 0) {
+      await recordPackageOutcome(
+        mutateStore,
+        generateId,
+        context,
+        now(),
+        "worker_package.rejected",
+        {
+          title: "Packet-product WorkerPackage rejected",
+          reason: "credential_ref_ceiling",
+          issueCount: credentialRefIssues.length,
+          firstIssueCode: credentialRefIssues[0]?.code ?? null,
+          packageId: verification.value.packageId,
+          packageVersion: verification.value.packageVersion,
+        },
+      );
+      throw credentialRefCeilingError(credentialRefIssues);
     }
 
     let compilation;
@@ -500,6 +572,13 @@ export function createPacketProductTrustService(
         timestamp,
       );
       assertOperationAllowed(authenticated.credential, "package.validate");
+      const freshCeilingIssues = credentialRefCeilingIssues(
+        workerPackage,
+        packetProductCredentialRefCeiling(authenticated.credential),
+      );
+      if (freshCeilingIssues.length > 0) {
+        return { ok: false as const, error: credentialRefCeilingError(freshCeilingIssues) };
+      }
 
       const existing = data.workerPackageReceipts.find(
         (receipt) =>
@@ -690,6 +769,7 @@ function authContext(
     },
     operation,
     requirePackageSignature: credential.requirePackageSignature,
+    allowedCredentialRefs: [...packetProductCredentialRefCeiling(credential)],
   };
 }
 
@@ -728,6 +808,88 @@ function validateOperations(
     );
   }
   return [...operations].sort();
+}
+
+function validateCredentialRefCeiling(
+  references: readonly string[] | undefined,
+): readonly string[] {
+  if (references === undefined) return [];
+  if (
+    !Array.isArray(references) ||
+    references.length > MAX_PACKET_PRODUCT_ALLOWED_CREDENTIAL_REFS ||
+    new Set(references).size !== references.length ||
+    !references.every(isValidPacketProductCredentialRef)
+  ) {
+    throw trustError(
+      "invalid_input",
+      `allowedCredentialRefs must contain at most ${MAX_PACKET_PRODUCT_ALLOWED_CREDENTIAL_REFS} unique opaque vault: references.`,
+    );
+  }
+  return [...references].sort();
+}
+
+/**
+ * A Packet-product credential may only bind the vault references its operator
+ * ceiling names. The package's own declaration is caller-controlled, so it is
+ * never sufficient on its own.
+ */
+function credentialRefCeilingIssues(
+  workerPackage: WorkerPackage,
+  ceiling: readonly string[],
+): WorkerContractIssue[] {
+  const allowed = new Set(ceiling);
+  const issues: WorkerContractIssue[] = [];
+  workerPackage.worker.content.credentialRefs.forEach((reference, index) => {
+    if (typeof reference !== "string" || !allowed.has(reference.trim())) {
+      issues.push({
+        path: `$.worker.content.credentialRefs[${index}]`,
+        code: "package.credential_ref.not_allowed",
+        message: "is outside the vault reference ceiling of this Packet-product credential",
+      });
+    }
+  });
+  return issues;
+}
+
+function credentialRefCeilingError(
+  issues: readonly WorkerContractIssue[],
+): PacketProductTrustError {
+  return new PacketProductTrustError(
+    "credential_ref_rejected",
+    "WorkerPackage declares credential references this Packet-product credential may not bind.",
+    403,
+    { issues },
+  );
+}
+
+/**
+ * Package provenance is caller-asserted, so it must agree with the
+ * authenticated credential's product. PacketADE and PacketBench are one family.
+ */
+function packageProvenanceIssues(
+  workerPackage: WorkerPackage,
+  product: PacketProductName,
+): WorkerContractIssue[] {
+  const issues: WorkerContractIssue[] = [];
+  if (!isSamePacketProductFamily(workerPackage.source.product, product)) {
+    issues.push({
+      path: "$.source.product",
+      code: "package.source.product_mismatch",
+      message: "must match the authenticated Packet-product credential",
+    });
+  }
+  if (
+    (workerPackage.createdBy.type === "packet_product" ||
+      workerPackage.createdBy.product !== undefined) &&
+    !isSamePacketProductFamily(workerPackage.createdBy.product, product)
+  ) {
+    issues.push({
+      path: "$.createdBy.product",
+      code: "package.created_by.product_mismatch",
+      message: "must match the authenticated Packet-product credential",
+    });
+  }
+  return issues;
 }
 
 function assertLocalCapabilitySubset(

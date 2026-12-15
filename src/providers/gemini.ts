@@ -10,6 +10,7 @@ import type {
   ProviderUsage,
 } from "./types.js";
 import { openAiToolCalls, parseToolInput } from "./tool-input.js";
+import { priceTokenUsage } from "./pricing.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 
 /**
@@ -145,10 +146,18 @@ function mapFinishReason(
   }
 }
 
-function priceUsage(model: string, prompt: number, completion: number): ProviderUsage {
-  const pricing = GEMINI_MODEL_PRICING[model];
-  const costUsd = pricing ? (prompt * pricing.input + completion * pricing.output) / 1_000_000 : 0;
-  return { promptTokens: prompt, completionTokens: completion, costUsd };
+/**
+ * Prices by the requested model first, then the response model. Models missing
+ * from the table report costUnknown with a conservative estimate (the table's
+ * highest input and output rates) rather than a free call.
+ */
+function priceUsage(
+  requestedModel: string,
+  responseModel: string | undefined,
+  prompt: number,
+  completion: number,
+): ProviderUsage {
+  return priceTokenUsage(GEMINI_MODEL_PRICING, [requestedModel, responseModel], prompt, completion);
 }
 
 /** Read GOOGLE_API_KEY first, then GEMINI_API_KEY as a synonym. */
@@ -265,7 +274,12 @@ export class GeminiProvider implements LLMProvider {
       content: choice?.message.content ?? "",
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: mapFinishReason(choice?.finish_reason ?? null),
-      usage: priceUsage(json.model, usage?.prompt_tokens ?? 0, usage?.completion_tokens ?? 0),
+      usage: priceUsage(
+        opts.model,
+        json.model,
+        usage?.prompt_tokens ?? 0,
+        usage?.completion_tokens ?? 0,
+      ),
       model: json.model,
       providerName: "gemini",
     };
@@ -289,7 +303,11 @@ export class GeminiProvider implements LLMProvider {
         signal: opts.signal,
       });
     } catch (error) {
-      yield { error: `gemini: request failed: ${(error as Error).message}` };
+      yield {
+        error: opts.signal?.aborted
+          ? "aborted"
+          : `gemini: request failed: ${(error as Error).message}`,
+      };
       return;
     }
 
@@ -309,6 +327,9 @@ export class GeminiProvider implements LLMProvider {
     let prompt = 0;
     let completion = 0;
     let model = opts.model;
+    let sawUsage = false;
+    const partialUsage = (): { usage?: ProviderUsage } =>
+      sawUsage ? { usage: priceUsage(opts.model, model, prompt, completion) } : {};
 
     const flushPartials = function* (this: void): Generator<ProviderStreamChunk> {
       for (const slot of partials.values()) {
@@ -327,7 +348,7 @@ export class GeminiProvider implements LLMProvider {
     try {
       while (true) {
         if (opts.signal?.aborted) {
-          yield { error: "aborted" };
+          yield { error: "aborted", ...partialUsage() };
           return;
         }
         const { value, done } = await reader.read();
@@ -370,19 +391,25 @@ export class GeminiProvider implements LLMProvider {
             if (chunk.usage) {
               prompt = chunk.usage.prompt_tokens;
               completion = chunk.usage.completion_tokens;
+              sawUsage = true;
             }
           }
         }
       }
     } catch (error) {
-      yield { error: `gemini: stream read failed: ${(error as Error).message}` };
+      yield {
+        error: opts.signal?.aborted
+          ? "aborted"
+          : `gemini: stream read failed: ${(error as Error).message}`,
+        ...partialUsage(),
+      };
       return;
     }
 
     // Drain any tool slots that survived without a finish_reason marker.
     if (partials.size > 0) yield* flushPartials();
 
-    yield { done: true, usage: priceUsage(model, prompt, completion) };
+    yield { done: true, usage: priceUsage(opts.model, model, prompt, completion) };
   }
 
   async models(): Promise<string[]> {

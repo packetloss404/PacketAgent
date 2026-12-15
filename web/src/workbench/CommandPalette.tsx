@@ -1,26 +1,48 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { useNavigate } from "react-router-dom";
 
-import { I, type IconKey } from "./icons";
+import { I } from "./icons";
 import { CommandPaletteContext } from "./command-palette-state";
+import {
+  filterPaletteCommands,
+  groupPaletteCommands,
+  nextPaletteIndex,
+  type PaletteCommand,
+} from "./command-palette-model";
 import { api } from "@/lib/api";
+import { pushExternalToast, ToastContext } from "@/context/toast-state";
 import type { AgentRecord } from "@/lib/types";
-
-interface PaletteCommand {
-  id: string;
-  label: string;
-  hint?: string;
-  group: "Build" | "Projects" | "Runs" | "Settings" | "Advanced";
-  keywords: string;
-  icon: IconKey;
-  perform: () => void | Promise<void>;
-}
 
 export function CommandPaletteProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
-  const open = useCallback(() => setIsOpen(true), []);
+  // Element that had focus when the palette opened; focus returns there on close.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const rememberFocus = () => {
+    if (typeof document === "undefined") return;
+    const active = document.activeElement;
+    returnFocusRef.current = active instanceof HTMLElement ? active : null;
+  };
+  const open = useCallback(() => {
+    rememberFocus();
+    setIsOpen(true);
+  }, []);
   const close = useCallback(() => setIsOpen(false), []);
-  const toggle = useCallback(() => setIsOpen((c) => !c), []);
+  const toggle = useCallback(() => {
+    setIsOpen((current) => {
+      if (!current) rememberFocus();
+      return !current;
+    });
+  }, []);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -29,32 +51,64 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
         event.preventDefault();
         toggle();
       }
-      if (event.key === "Escape") setIsOpen(false);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [toggle]);
 
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !isOpen) {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (target?.isConnected) target.focus();
+    }
+    wasOpen.current = isOpen;
+  }, [isOpen]);
+
   const value = useMemo(() => ({ open, close, toggle, isOpen }), [open, close, toggle, isOpen]);
   return (
     <CommandPaletteContext.Provider value={value}>
       {children}
-      {isOpen ? <Palette onClose={close} /> : null}
+      {isOpen ? <CommandPaletteDialog onClose={close} /> : null}
     </CommandPaletteContext.Provider>
   );
 }
 
-function Palette({ onClose }: { onClose: () => void }) {
+const kbdStyle = {
+  fontFamily: "var(--font-mono)",
+  border: "1px solid var(--line-2)",
+  padding: "1px 5px",
+  borderRadius: 4,
+  background: "var(--ink)",
+} as const;
+
+export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
+  const toast = useContext(ToastContext);
+  const pushToast = toast?.push ?? pushExternalToast;
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [runningAgentId, setRunningAgentId] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const baseId = useId();
+  const listId = `${baseId}-list`;
+  const optionId = (index: number) => `${baseId}-opt-${index}`;
 
   useEffect(() => {
-    const frame = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) {
+      // Modal: the browser makes the rest of the page inert and keeps Tab inside.
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    }
+    inputRef.current?.focus();
+    return () => {
+      if (dialog?.open && typeof dialog.close === "function") dialog.close();
+    };
   }, []);
 
   useEffect(() => {
@@ -73,21 +127,30 @@ function Palette({ onClose }: { onClose: () => void }) {
     navigate(path);
   };
 
-  const runAgentCommand = async (agentId: string) => {
+  const runAgentCommand = async (agentId: string, agentName: string) => {
     setRunningAgentId(agentId);
     try {
       const response = await api.runAgent(agentId);
       if (response.approval) {
-        window.alert(
-          "Tool access approval required. Open the agent editor to approve tools before running this agent.",
-        );
-        setRunningAgentId(null);
+        pushToast({
+          tone: "warn",
+          title: `${agentName} needs tool approval`,
+          description: "Approve its tools in the agent editor, then run it again.",
+        });
+        go(`/agents/${encodeURIComponent(agentId)}`);
         return;
       }
-      onClose();
-      navigate("/runs");
-    } catch {
+      pushToast({ tone: "success", title: `Started ${agentName}` });
+      go("/runs");
+    } catch (error) {
       setRunningAgentId(null);
+      // api.ts already announces 401 and 5xx failures; surface everything else here.
+      if ((error as { surfaced?: boolean } | null)?.surfaced) return;
+      pushToast({
+        tone: "error",
+        title: `Could not run ${agentName}`,
+        description: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 
@@ -270,84 +333,57 @@ function Palette({ onClose }: { onClose: () => void }) {
         group: "Runs",
         keywords: `run start execute agent ${a.name} ${a.id} ${a.description ?? ""} ${a.model ?? ""}`,
         icon: "play",
-        perform: async () => runAgentCommand(a.id),
+        perform: async () => runAgentCommand(a.id, a.name),
       },
     ]);
     return [...build, ...primary, ...agentCommands, ...advanced];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agents]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
-      (c) => c.label.toLowerCase().includes(q) || c.keywords.toLowerCase().includes(q),
+  const { groups, ordered } = useMemo(
+    () => groupPaletteCommands(filterPaletteCommands(commands, query)),
+    [commands, query],
+  );
+  const clampedIndex = ordered.length === 0 ? -1 : Math.min(activeIndex, ordered.length - 1);
+  const activeCommand = clampedIndex >= 0 ? ordered[clampedIndex] : undefined;
+
+  useEffect(() => {
+    if (clampedIndex < 0) return;
+    const option = listRef.current?.querySelector<HTMLElement>(
+      `[data-palette-index="${clampedIndex}"]`,
     );
-  }, [commands, query]);
+    option?.scrollIntoView?.({ block: "nearest" });
+  }, [clampedIndex]);
 
-  const grouped = useMemo(() => {
-    const groups: Record<string, PaletteCommand[]> = {};
-    for (const c of filtered) {
-      (groups[c.group] = groups[c.group] || []).push(c);
-    }
-    return groups;
-  }, [filtered]);
-
-  const handleKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "ArrowDown") {
+  const handleKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (["ArrowDown", "ArrowUp"].includes(event.key)) {
       event.preventDefault();
-      setActiveIndex((i) => Math.min(i + 1, filtered.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setActiveIndex((i) => Math.max(i - 1, 0));
+      setActiveIndex((i) => nextPaletteIndex(Math.max(i, 0), event.key, ordered.length));
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const cmd = filtered[activeIndex];
-      if (cmd) void cmd.perform();
+      if (activeCommand) void activeCommand.perform();
     }
   };
 
   return (
-    <div
-      className="wb-palette-root"
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1000,
-        background: "rgba(6, 7, 8, 0.65)",
-        backdropFilter: "blur(4px)",
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "center",
-        paddingTop: "12vh",
+    <dialog
+      ref={dialogRef}
+      className="wb-palette"
+      aria-label="Command palette"
+      aria-modal="true"
+      onCancel={(event) => {
+        // Escape: let React state own the close so focus returns correctly.
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        // A click on the dialog box itself (not its content) is a backdrop click.
+        if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div
-        className="wb-root wb-root wb-root"
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: "var(--panel)",
-          border: "1px solid var(--line-2)",
-          borderRadius: 12,
-          width: "min(640px, 92vw)",
-          maxHeight: "70vh",
-          display: "flex",
-          flexDirection: "column",
-          boxShadow: "0 30px 80px -20px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--line-2)",
-          overflow: "hidden",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "14px 16px",
-            borderBottom: "1px solid var(--line)",
-          }}
-        >
-          <I.search size={16} style={{ color: "var(--silver-400)" }} />
+      <div className="wb-palette-panel">
+        <div className="wb-palette-search">
+          <I.search size={16} style={{ color: "var(--silver-400)" }} aria-hidden="true" />
           <input
             ref={inputRef}
             value={query}
@@ -357,6 +393,14 @@ function Palette({ onClose }: { onClose: () => void }) {
             }}
             onKeyDown={handleKey}
             placeholder="Search commands, agents, settings…"
+            aria-label="Search commands"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={clampedIndex >= 0 ? optionId(clampedIndex) : undefined}
+            autoComplete="off"
+            spellCheck={false}
             className="field"
             style={{
               background: "transparent",
@@ -365,152 +409,105 @@ function Palette({ onClose }: { onClose: () => void }) {
               fontSize: 15,
               color: "var(--silver-50)",
               outline: "none",
+              boxShadow: "none",
             }}
           />
-          <kbd
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: 10,
-              color: "var(--silver-300)",
-              border: "1px solid var(--line-2)",
-              padding: "1px 5px",
-              borderRadius: 4,
-              background: "var(--ink)",
-            }}
-          >
-            ESC
-          </kbd>
-        </div>
-
-        <div style={{ overflow: "auto", flex: 1 }}>
-          {filtered.length === 0 && (
-            <div className="muted" style={{ padding: 22, textAlign: "center", fontSize: 13 }}>
-              No commands match.
-            </div>
-          )}
-          {Object.entries(grouped).map(([group, cmds]) => (
-            <div key={group}>
-              <div
-                className="kicker"
-                style={{ padding: "10px 16px 6px", color: "var(--silver-500)" }}
-              >
-                {group}
-              </div>
-              {cmds.map((cmd) => {
-                const idx = filtered.indexOf(cmd);
-                const active = idx === activeIndex;
-                const Ico = I[cmd.icon] || I.home;
-                return (
-                  <div
-                    key={cmd.id}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => {
-                      void cmd.perform();
-                    }}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "10px 16px",
-                      cursor: "pointer",
-                      background: active ? "var(--bg-elev)" : "transparent",
-                      borderLeft: `2px solid ${active ? "var(--green)" : "transparent"}`,
-                    }}
-                  >
-                    <Ico
-                      size={14}
-                      style={{
-                        color: active ? "var(--green)" : "var(--silver-300)",
-                        flexShrink: 0,
-                      }}
-                    />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 13.5, color: "var(--silver-50)" }}>{cmd.label}</div>
-                      {cmd.hint && (
-                        <div
-                          className="mono muted"
-                          style={{
-                            fontSize: 11,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {cmd.hint}
-                        </div>
-                      )}
-                    </div>
-                    {cmd.id === `run-agent-${runningAgentId}` && (
-                      <span className="spin">
-                        <I.refresh size={12} />
-                      </span>
-                    )}
-                    {active && (
-                      <span className="mono muted" style={{ fontSize: 10 }}>
-                        ↵
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ))}
+          <kbd style={{ ...kbdStyle, fontSize: 10, color: "var(--silver-300)" }}>ESC</kbd>
         </div>
 
         <div
-          style={{
-            display: "flex",
-            gap: 14,
-            padding: "10px 16px",
-            borderTop: "1px solid var(--line)",
-            fontSize: 11,
-          }}
-          className="mono muted"
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label="Commands"
+          className="wb-palette-list"
         >
-          <span>
-            <kbd
-              style={{
-                fontFamily: "var(--font-mono)",
-                border: "1px solid var(--line-2)",
-                padding: "1px 5px",
-                borderRadius: 4,
-                background: "var(--ink)",
-              }}
+          {ordered.length === 0 && (
+            <div
+              role="presentation"
+              className="muted"
+              style={{ padding: 22, textAlign: "center", fontSize: 13 }}
             >
-              ↑↓
-            </kbd>{" "}
-            Navigate
+              No commands match.
+            </div>
+          )}
+          {groups.map(({ group, commands: groupCommands }) => {
+            const headingId = `${baseId}-group-${group}`;
+            return (
+              <div key={group} role="group" aria-labelledby={headingId}>
+                <div
+                  id={headingId}
+                  role="presentation"
+                  className="kicker"
+                  style={{ padding: "10px 16px 6px", color: "var(--silver-500)" }}
+                >
+                  {group}
+                </div>
+                {groupCommands.map((cmd) => {
+                  const idx = ordered.indexOf(cmd);
+                  const active = idx === clampedIndex;
+                  const Ico = I[cmd.icon] || I.home;
+                  return (
+                    <div
+                      key={cmd.id}
+                      id={optionId(idx)}
+                      role="option"
+                      aria-selected={active}
+                      data-palette-index={idx}
+                      className={`wb-palette-option${active ? " active" : ""}`}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        void cmd.perform();
+                      }}
+                    >
+                      <Ico size={14} className="wb-palette-icon" aria-hidden="true" />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 13.5, color: "var(--silver-50)" }}>{cmd.label}</div>
+                        {cmd.hint && (
+                          <div
+                            className="mono muted"
+                            style={{
+                              fontSize: 11,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {cmd.hint}
+                          </div>
+                        )}
+                      </div>
+                      {cmd.id === `run-agent-${runningAgentId}` && (
+                        <span className="spin" aria-label="Starting run">
+                          <I.refresh size={12} />
+                        </span>
+                      )}
+                      {active && (
+                        <span className="mono muted" style={{ fontSize: 10 }} aria-hidden="true">
+                          ↵
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="wb-palette-foot mono muted" aria-hidden="true">
+          <span>
+            <kbd style={kbdStyle}>↑↓</kbd> Navigate
           </span>
           <span>
-            <kbd
-              style={{
-                fontFamily: "var(--font-mono)",
-                border: "1px solid var(--line-2)",
-                padding: "1px 5px",
-                borderRadius: 4,
-                background: "var(--ink)",
-              }}
-            >
-              ↵
-            </kbd>{" "}
-            Run
+            <kbd style={kbdStyle}>↵</kbd> Run
           </span>
           <span style={{ marginLeft: "auto" }}>
-            <kbd
-              style={{
-                fontFamily: "var(--font-mono)",
-                border: "1px solid var(--line-2)",
-                padding: "1px 5px",
-                borderRadius: 4,
-                background: "var(--ink)",
-              }}
-            >
-              ESC
-            </kbd>{" "}
-            Close
+            <kbd style={kbdStyle}>ESC</kbd> Close
           </span>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openSqliteDatabase } from "../db/sqlite-database.js";
+import { clearStoreCacheState } from "../store/cache.js";
 import type { JobRecord, JobStatus, PacketAgentData } from "../packetagent-store.js";
 import {
   loadStore as defaultLoadStore,
@@ -333,6 +334,9 @@ export function sqliteJobsRepository(deps: JobsRepositoryDeps = {}): JobsReposit
           if (existing) assertSameJobWorkspace(existing.workspace_id, record.workspaceId);
           upsertRow(db, record);
           db.exec("commit");
+          // This write bypasses the store, so drop the process store cache or
+          // cached loadStore() readers would keep serving the old job row.
+          clearStoreCacheState();
         } catch (error) {
           db.exec("rollback");
           throw error;
@@ -360,6 +364,7 @@ export function sqliteJobsRepository(deps: JobsRepositoryDeps = {}): JobsReposit
           };
           upsertRow(db, merged);
           db.exec("commit");
+          clearStoreCacheState();
           return merged;
         } catch (error) {
           db.exec("rollback");
@@ -438,6 +443,7 @@ export function sqliteJobsRepository(deps: JobsRepositoryDeps = {}): JobsReposit
             | JobRow
             | undefined;
           db.exec("commit");
+          clearStoreCacheState();
           return updated ? rowToRecord(updated) : null;
         } catch (error) {
           db.exec("rollback");
@@ -476,6 +482,7 @@ export function sqliteJobsRepository(deps: JobsRepositoryDeps = {}): JobsReposit
             update.run(ts, row.id);
           }
           db.exec("commit");
+          if (staleRows.length > 0) clearStoreCacheState();
           return staleRows.length;
         } catch (error) {
           db.exec("rollback");

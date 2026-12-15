@@ -1484,6 +1484,93 @@ function assertValidation<T>(
   if (!result.ok) throw new WorkerContractValidationError(recordName, result.issues);
 }
 
+/**
+ * Largest delay a Node timer honours (2^31-1 ms, about 24.8 days); larger
+ * setTimeout delays are clamped to 1 ms. New Worker policies stay within it.
+ */
+export const WORKER_MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Minimum length of the tail of a new public Worker webhook reference. This is
+ * a length floor only: admission cannot measure entropy, so authors must use a
+ * randomly generated value (a guessable 24-character string passes this rule).
+ */
+export const WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS = 24;
+const WORKER_WEBHOOK_REF_PATTERN = new RegExp(
+  `^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,31}:)?[A-Za-z0-9_-]{${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS},128}$`,
+);
+/** Reserved prefix of references projected from legacy Agents. */
+export const LEGACY_AGENT_WEBHOOK_REF_PREFIX = "legacy-agent:";
+/** Exact projection format: `legacy-agent:<agent id>:<32 lowercase hex>`. */
+const LEGACY_AGENT_WEBHOOK_REF_PATTERN = /^legacy-agent:.+:[0-9a-f]{32}$/;
+/** Placeholder projected for a legacy Agent with no webhook token. */
+const LEGACY_AGENT_DISABLED_WEBHOOK_REF_PATTERN = /^legacy-agent:.+:disabled$/;
+
+/**
+ * Whether a webhook reference is acceptable for newly authored content. The
+ * reference is the only credential on the public webhook route, so it must
+ * have a long tail. The `legacy-agent:` prefix is reserved for projected
+ * legacy Agent references: only the exact projection format (derived from the
+ * Agent's secret token and re-verified on delivery) is accepted, and the
+ * `legacy-agent:<id>:disabled` placeholder only on a disabled trigger.
+ */
+export function isAdmissibleWorkerWebhookRef(webhookRef: string, enabled = true): boolean {
+  if (webhookRef.startsWith(LEGACY_AGENT_WEBHOOK_REF_PREFIX)) {
+    if (LEGACY_AGENT_WEBHOOK_REF_PATTERN.test(webhookRef)) return true;
+    return !enabled && LEGACY_AGENT_DISABLED_WEBHOOK_REF_PATTERN.test(webhookRef);
+  }
+  return WORKER_WEBHOOK_REF_PATTERN.test(webhookRef);
+}
+
+/**
+ * Admission rules for newly created, edited, or validated WorkerVersion
+ * content. They are deliberately separate from structural validation so that
+ * already-persisted records that predate these rules still load.
+ */
+export function validateWorkerVersionContentAdmission(
+  content: WorkerVersionContent,
+  path = "$",
+): readonly WorkerContractIssue[] {
+  const issues: IssueCollector = [];
+  const budgets = content.policy?.budgets;
+  if (budgets && budgets.maxElapsedMs > WORKER_MAX_TIMER_MS) {
+    issue(
+      issues,
+      `${path}.policy.budgets.maxElapsedMs`,
+      "number.timer_maximum",
+      `must be at most ${WORKER_MAX_TIMER_MS}`,
+    );
+  }
+  const retry = content.policy?.retry;
+  if (retry && retry.maxBackoffMs > WORKER_MAX_TIMER_MS) {
+    issue(
+      issues,
+      `${path}.policy.retry.maxBackoffMs`,
+      "number.timer_maximum",
+      `must be at most ${WORKER_MAX_TIMER_MS}`,
+    );
+  }
+  (content.triggers ?? []).forEach((trigger, index) => {
+    if (trigger.kind !== "webhook") return;
+    if (!isAdmissibleWorkerWebhookRef(trigger.webhookRef, trigger.enabled)) {
+      issue(
+        issues,
+        `${path}.triggers[${index}].webhookRef`,
+        "trigger.webhook_ref_entropy",
+        trigger.webhookRef.startsWith(LEGACY_AGENT_WEBHOOK_REF_PREFIX)
+          ? `"${LEGACY_AGENT_WEBHOOK_REF_PREFIX}" is reserved for projected legacy Agent references`
+          : `must be an optional "prefix:" followed by at least ${WORKER_WEBHOOK_REF_MIN_ENTROPY_CHARS} characters of [A-Za-z0-9_-]; use a randomly generated value`,
+      );
+    }
+  });
+  return issues;
+}
+
+export function assertAdmissibleWorkerVersionContent(content: WorkerVersionContent): void {
+  const issues = validateWorkerVersionContentAdmission(content);
+  if (issues.length > 0) throw new WorkerContractValidationError("WorkerVersionContent", issues);
+}
+
 export function assertValidWorkerDefinition(value: unknown): asserts value is WorkerDefinition {
   assertValidation("WorkerDefinition", validateWorkerDefinition(value));
 }

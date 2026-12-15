@@ -94,6 +94,7 @@ test("contract route describes schema, canonicalization, operations, and the cal
   );
   assert.equal(body.signing.keyRegistry.scope, "workspace");
   assert.match(body.signing.keyRegistry.keyidBinding, /signatures\[\]\.keyid/);
+  assert.match(body.signing.keyRegistry.keyidBinding, /product family/);
   assert.match(body.signing.keyRegistry.registration, /packet-product-signing-key add/);
   assert.deepEqual(body.signing.activeKeys, [
     {
@@ -105,6 +106,11 @@ test("contract route describes schema, canonicalization, operations, and the cal
   ]);
   assert.equal(text.includes("BEGIN PUBLIC KEY"), false, "the descriptor lists keyids, not PEM");
   assert.equal(text.includes("contract-revoked-key"), false, "revoked keys are not advertised");
+  assert.equal(
+    text.includes("contract-other-product-key"),
+    false,
+    "keys of another product family cannot verify this caller and are not advertised",
+  );
 
   assert.deepEqual(body.events, {
     eventSchemaVersion: "packetagent.packet-product-worker-event/v1",
@@ -223,6 +229,16 @@ async function createHarness(
     workspaceId: "alpha",
     keyid: "packetbench:contract-revoked-key",
     revokedBy: { type: "user", id: "user_alpha" },
+  });
+  await signingKeys.register({
+    workspaceId: "alpha",
+    keyid: "packetchat:contract-other-product-key",
+    product: "PacketChat",
+    publicKey: generateKeyPairSync("ed25519").publicKey.export({
+      type: "spki",
+      format: "pem",
+    }) as string,
+    createdBy: { type: "user", id: "user_alpha" },
   });
   await signingKeys.register({
     workspaceId: "beta",

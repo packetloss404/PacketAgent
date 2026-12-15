@@ -6,7 +6,6 @@
 
 export {
   INVITATION_EMAIL_JOB_TYPE,
-  listPublicActivationSummaries,
   getPublicActivationSummary,
   applySessionCookie,
   clearSessionCookie,

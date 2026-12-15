@@ -78,7 +78,14 @@ interface RetentionCandidate {
   readonly key: string;
   readonly eligibleAt: number;
   readonly category: WorkerRetentionCategory;
-  apply(data: PacketAgentData, timestamp: string): Promise<"deleted" | "skipped">;
+  /**
+   * Synchronous on purpose: it runs inside the store transaction, and an
+   * awaited mutator would hold a SQLite `begin immediate` lock open across I/O.
+   * Artifact byte deletion happens before the transaction (see cleanup).
+   */
+  apply(data: PacketAgentData, timestamp: string): "deleted" | "skipped";
+  /** Bytes to delete before the transaction, for artifact candidates. */
+  readonly artifact?: WorkerArtifactRetentionDeleteInput;
 }
 
 interface TombstoneContext {
@@ -106,6 +113,8 @@ interface BuildCandidateInput {
   readonly executionTime: Date;
   readonly categories: Record<WorkerRetentionCategory, MutableCategoryMetrics>;
   readonly artifactPort: WorkerArtifactRetentionPort | undefined;
+  /** Outcome of each artifact byte deletion attempted before the transaction. */
+  readonly artifactDeletions?: ReadonlyMap<string, true | Error>;
   readonly id: () => string;
 }
 
@@ -129,10 +138,11 @@ export function createWorkerRetentionService(
       const startedAt = executionTime.toISOString();
       const startedMonotonic = monotonicMs();
 
-      const execute = async (
+      const execute = (
         data: PacketAgentData,
         applyChanges: boolean,
-      ): Promise<WorkerRetentionCleanupResult> => {
+        artifactDeletions?: ReadonlyMap<string, true | Error>,
+      ): WorkerRetentionCleanupResult => {
         validateWorkerActivationPersistence(data);
         const categories = emptyMetrics();
         const candidates = buildCandidates({
@@ -142,6 +152,7 @@ export function createWorkerRetentionService(
           executionTime,
           categories,
           artifactPort,
+          ...(artifactDeletions ? { artifactDeletions } : {}),
           id,
         }).sort(compareCandidates);
 
@@ -156,7 +167,7 @@ export function createWorkerRetentionService(
           processed += 1;
           if (!applyChanges) continue;
           try {
-            const outcome = await candidate.apply(data, startedAt);
+            const outcome = candidate.apply(data, startedAt);
             if (outcome === "deleted") {
               categories[candidate.category].deleted += 1;
               deleted += 1;
@@ -189,7 +200,44 @@ export function createWorkerRetentionService(
       if (dryRun) {
         return execute(await loadStore(), false);
       }
-      return await mutateStore((data) => execute(data, true));
+
+      // Artifact bytes live outside the store. Delete them before opening the
+      // store transaction, for the same bounded, ordered candidate window the
+      // transaction will process, so the mutator below never awaits I/O while
+      // holding the write lock. The port treats an already-absent object as
+      // success, so a crash between the deletion and the tombstone commit is
+      // repaired by the next pass.
+      let artifactDeletions: Map<string, true | Error> | undefined;
+      if (artifactPort) {
+        const snapshot = await loadStore();
+        validateWorkerActivationPersistence(snapshot);
+        const window = buildCandidates({
+          data: snapshot,
+          workspaceId: input.workspaceId,
+          policy: input.policy,
+          executionTime,
+          categories: emptyMetrics(),
+          artifactPort,
+          id,
+        })
+          .sort(compareCandidates)
+          .slice(0, maxItems);
+        artifactDeletions = new Map();
+        for (const candidate of window) {
+          if (monotonicMs() - startedMonotonic >= maxDurationMs) break;
+          if (!candidate.artifact) continue;
+          try {
+            await artifactPort.delete(candidate.artifact);
+            artifactDeletions.set(candidate.artifact.manifestId, true);
+          } catch (error) {
+            artifactDeletions.set(
+              candidate.artifact.manifestId,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          }
+        }
+      }
+      return await mutateStore((data) => execute(data, true, artifactDeletions));
     },
   };
 }
@@ -218,7 +266,7 @@ function buildCandidates(input: BuildCandidateInput): RetentionCandidate[] {
       key: `prompt:activation:${payload.id}`,
       eligibleAt,
       category: "prompt",
-      async apply(data, timestamp) {
+      apply(data, timestamp) {
         const index = data.workerActivationPayloads.findIndex(
           (record) => record.workspaceId === input.workspaceId && record.id === payload.id,
         );
@@ -252,7 +300,7 @@ function buildCandidates(input: BuildCandidateInput): RetentionCandidate[] {
         key: `prompt:run:${run.id}`,
         eligibleAt: completedAt + input.policy.promptDays * DAY_MS,
         category: "prompt",
-        async apply(data, timestamp) {
+        apply(data, timestamp) {
           const index = findRunIndex(data, input.workspaceId, run.id);
           if (index < 0 || data.workerRuns[index].input === undefined) return "skipped";
           const current = data.workerRuns[index];
@@ -288,7 +336,7 @@ function buildCandidates(input: BuildCandidateInput): RetentionCandidate[] {
         key: `summary:run:${run.id}`,
         eligibleAt: completedAt + input.policy.summaryDays * DAY_MS,
         category: "summary",
-        async apply(data, timestamp) {
+        apply(data, timestamp) {
           const index = findRunIndex(data, input.workspaceId, run.id);
           if (index < 0) return "skipped";
           const current = data.workerRuns[index];
@@ -325,7 +373,7 @@ function buildCandidates(input: BuildCandidateInput): RetentionCandidate[] {
         key: `tool:checkpoints:${run.id}`,
         eligibleAt: completedAt + input.policy.toolPayloadDays * DAY_MS,
         category: "tool_payload",
-        async apply(data, timestamp) {
+        apply(data, timestamp) {
           const retained = data.workerCheckpoints.filter(
             (record) => record.workspaceId !== input.workspaceId || record.workerRunId !== run.id,
           );
@@ -378,7 +426,7 @@ function buildCandidates(input: BuildCandidateInput): RetentionCandidate[] {
       key: `tool:effect:${receipt.id}`,
       eligibleAt: completedAt + input.policy.toolPayloadDays * DAY_MS,
       category: "tool_payload",
-      async apply(data, timestamp) {
+      apply(data, timestamp) {
         const index = data.workerEffectReceipts.findIndex(
           (record) => record.workspaceId === input.workspaceId && record.id === receipt.id,
         );
@@ -437,17 +485,22 @@ function buildCandidates(input: BuildCandidateInput): RetentionCandidate[] {
       key: `artifact:${manifest.id}`,
       eligibleAt,
       category: "artifact",
-      async apply(data, timestamp) {
+      artifact: {
+        workspaceId: input.workspaceId,
+        manifestId: manifest.id,
+        reference: manifest.artifact.reference,
+        expectedDigest: manifest.artifact.contentDigest,
+      },
+      apply(data, timestamp) {
         if (!input.artifactPort) return "skipped";
         if (hasTombstone(data, input.workspaceId, "artifact", "artifact_bytes", [manifest.id])) {
           return "skipped";
         }
-        await input.artifactPort.delete({
-          workspaceId: input.workspaceId,
-          manifestId: manifest.id,
-          reference: manifest.artifact.reference,
-          expectedDigest: manifest.artifact.contentDigest,
-        });
+        const deletion = input.artifactDeletions?.get(manifest.id);
+        // Bytes not deleted in this pass's pre-transaction phase: leave the
+        // manifest for the next pass rather than doing I/O in the transaction.
+        if (deletion === undefined) return "skipped";
+        if (deletion instanceof Error) throw deletion;
         appendTombstone(
           data,
           manifest,
@@ -512,7 +565,7 @@ function eventCandidate(
     key: `${category}:event:${event.id}`,
     eligibleAt,
     category,
-    async apply(data, timestamp) {
+    apply(data, timestamp) {
       const eventIndex = data.workerEvents.findIndex(
         (record) => record.workspaceId === input.workspaceId && record.id === event.id,
       );

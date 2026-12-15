@@ -40,8 +40,22 @@ export interface WorkerSmtpPort {
   send(input: WorkerSmtpSendInput): Promise<WorkerSmtpSendResult>;
 }
 
+/**
+ * The subset of a nodemailer send result PacketAgent reads. Declared locally so
+ * the transport seam does not depend on the exact SentMessageInfo shape, which
+ * changed between nodemailer 9 (@types/nodemailer) and 10 (bundled types).
+ */
+export type WorkerSmtpAddress = string | { readonly address?: string };
+
+export interface WorkerSmtpSentMessage {
+  readonly messageId?: string;
+  readonly accepted: readonly WorkerSmtpAddress[];
+  readonly rejected: readonly WorkerSmtpAddress[];
+  readonly response?: string;
+}
+
 export interface WorkerSmtpTransport {
-  sendMail(message: SMTPTransport.MailOptions): Promise<SMTPTransport.SentMessageInfo>;
+  sendMail(message: SMTPTransport.MailOptions): Promise<WorkerSmtpSentMessage>;
   close(): void;
 }
 
@@ -148,7 +162,7 @@ function assertSmtpBoundary(config: WorkerSmtpConfig, message: WorkerSmtpMessage
   }
 }
 
-function normalizeAddresses(values: SMTPTransport.SentMessageInfo["accepted"]): string[] {
+function normalizeAddresses(values: readonly WorkerSmtpAddress[]): string[] {
   return values.flatMap((value) =>
     typeof value === "string" ? [value] : value.address ? [value.address] : [],
   );

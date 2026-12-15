@@ -1,19 +1,32 @@
-import { useEffect, useMemo, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useMemo, type ComponentType } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
-import { ActivationView } from "./activation";
-import { BillingView } from "./billing";
-import { IntegrationsView } from "./integrations";
-import { NotificationsView } from "./notifications";
-import { OperationsView } from "./operations";
-import { RateLimitsView } from "./rate-limits";
-import { RolesView } from "./roles";
-import { SandboxView } from "./sandbox";
-import { SecretsView } from "./secrets";
-import { SSOView } from "./sso";
-import { WebhooksView } from "./webhooks";
-import { WorkflowsView } from "./workflows";
 import { AccessibleTabPanel, AccessibleTabs } from "@/components/AccessibleTabs";
+import { AsyncStateBoundary } from "@/components/AsyncStateBoundary";
+
+// Each Admin surface is its own chunk; the sandbox console alone is ~900 lines.
+const ActivationView = lazy(() =>
+  import("./activation").then((m) => ({ default: m.ActivationView })),
+);
+const BillingView = lazy(() => import("./billing").then((m) => ({ default: m.BillingView })));
+const IntegrationsView = lazy(() =>
+  import("./integrations").then((m) => ({ default: m.IntegrationsView })),
+);
+const NotificationsView = lazy(() =>
+  import("./notifications").then((m) => ({ default: m.NotificationsView })),
+);
+const OperationsView = lazy(() =>
+  import("./operations").then((m) => ({ default: m.OperationsView })),
+);
+const RateLimitsView = lazy(() =>
+  import("./rate-limits").then((m) => ({ default: m.RateLimitsView })),
+);
+const RolesView = lazy(() => import("./roles").then((m) => ({ default: m.RolesView })));
+const SandboxView = lazy(() => import("./sandbox").then((m) => ({ default: m.SandboxView })));
+const SecretsView = lazy(() => import("./secrets").then((m) => ({ default: m.SecretsView })));
+const SSOView = lazy(() => import("./sso").then((m) => ({ default: m.SSOView })));
+const WebhooksView = lazy(() => import("./webhooks").then((m) => ({ default: m.WebhooksView })));
+const WorkflowsView = lazy(() => import("./workflows").then((m) => ({ default: m.WorkflowsView })));
 
 interface AdminTab {
   id: string;
@@ -68,7 +81,22 @@ export function AdminPage() {
         className="tabbar admin-tabbar"
       />
       <AccessibleTabPanel id="admin" tabId={activeTab.id} className="admin-tab-panel">
-        <ActiveComponent />
+        <Suspense
+          fallback={
+            <div style={{ padding: "26px 28px" }}>
+              <AsyncStateBoundary
+                state={{
+                  kind: "loading",
+                  message: `Loading ${activeTab.label}…`,
+                  role: "status",
+                  ariaLive: "polite",
+                }}
+              />
+            </div>
+          }
+        >
+          <ActiveComponent />
+        </Suspense>
       </AccessibleTabPanel>
     </div>
   );

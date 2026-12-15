@@ -19,7 +19,11 @@ import { WORKER_EFFECT_RECEIPT_SCHEMA_VERSION, type WorkerEffectReceipt } from "
 import { appendWorkerJournalEntry } from "./journal.js";
 import { WORKER_ARTIFACT_MANIFEST_SCHEMA_VERSION, type WorkerArtifactManifest } from "./types.js";
 import { computeWorkerArtifactManifestDigest } from "./validation.js";
-import { buildWorkerObservabilityRollups, createWorkerRollupRepository } from "./rollups.js";
+import {
+  buildWorkerObservabilityRollups,
+  buildWorkerRunObservabilityRollup,
+  createWorkerRollupRepository,
+} from "./rollups.js";
 
 const NOW = "2026-07-27T18:00:00.000Z";
 const LATER = "2026-07-27T18:05:00.000Z";
@@ -498,3 +502,60 @@ function reverseSourceArrays(data: PacketAgentData): void {
   data.workerArtifactManifests.reverse();
   data.activities.reverse();
 }
+
+test("a single-run rollup matches the run entry of the full rollup set", () => {
+  const data = canonicalData();
+  data.workerRuns.push(
+    makeWorkerRun({
+      id: "run-2",
+      workspaceId: "alpha",
+      workerDefinitionId: "definition-1",
+      workerVersionId: "version-1",
+      workerDeploymentId: "deployment-1",
+      createdAt: LATER,
+      updatedAt: LATER,
+    }),
+  );
+  append("event-provider", "worker.provider.completed", data, {
+    source: "provider",
+    correlation: { providerCallId: "provider-call-1" },
+  });
+  append("event-tool", "worker.tool.completed", data, {
+    source: "tool",
+    correlation: { toolCallId: "tool-1" },
+  });
+  data.providerCalls.push(providerCall());
+
+  const full = buildWorkerObservabilityRollups(data, "alpha");
+  for (const runId of ["run-1", "run-2"]) {
+    assert.deepEqual(
+      buildWorkerRunObservabilityRollup(data, "alpha", runId),
+      full.runs.find((rollup) => rollup.identity.workerRunId === runId),
+    );
+  }
+  assert.equal(buildWorkerRunObservabilityRollup(data, "alpha", "missing"), null);
+  assert.equal(buildWorkerRunObservabilityRollup(data, "beta", "run-1"), null);
+});
+
+test("rollups handle a run with a very large checkpoint history", () => {
+  // Spreading a group this size into Array.prototype.push exceeds V8's
+  // argument limit; indexing must append element by element.
+  const data = canonicalData();
+  const template = makeWorkerCheckpoint({
+    id: "checkpoint-0",
+    workspaceId: "alpha",
+    workerRunId: "run-1",
+    workerVersionId: "version-1",
+    sequence: 1,
+    createdAt: NOW,
+  });
+  const count = 130_000;
+  for (let index = 0; index < count; index += 1) {
+    data.workerCheckpoints.push({ ...template, id: `checkpoint-${index}`, sequence: index + 1 });
+  }
+
+  const rollups = buildWorkerObservabilityRollups(data, "alpha");
+  assert.equal(rollups.runs[0]!.checkpoints.count, count);
+  const single = buildWorkerRunObservabilityRollup(data, "alpha", "run-1");
+  assert.equal(single?.checkpoints.count, count);
+});

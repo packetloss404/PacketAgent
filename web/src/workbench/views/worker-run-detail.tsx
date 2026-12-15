@@ -13,6 +13,8 @@ import { useApiData } from "../useApiData";
 import { useMutation } from "../useMutation";
 import { workerRunDetailAccessibleState } from "../worker-operations-state";
 import { AsyncStateBoundary } from "@/components/AsyncStateBoundary";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { createRefreshCoalescer } from "./refresh-coalescer";
 import { MutationError } from "@/components/MutationError";
 import {
   formatBytes,
@@ -47,53 +49,83 @@ export function WorkerRunDetailView() {
   const navigate = useNavigate();
   const detail = useApiData(() => api.getWorkerRunDetail(id), [id]);
   const refreshDetail = detail.refresh;
-  const latestSequence = useRef(0);
+  // Highest event sequence already reflected on screen for `runId`.
+  const latestSequence = useRef({ runId: id, sequence: 0 });
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<"stop" | "revoke" | null>(null);
+  const detailLoaded = detail.data !== null;
 
   useEffect(() => {
-    latestSequence.current = Math.max(
-      latestSequence.current,
-      detail.data?.run.rollup.computedThroughSequence ?? 0,
+    if (!detail.data) return;
+    if (latestSequence.current.runId !== id) latestSequence.current = { runId: id, sequence: 0 };
+    latestSequence.current.sequence = Math.max(
+      latestSequence.current.sequence,
+      detail.data.run.rollup.computedThroughSequence,
     );
-  }, [detail.data]);
+  }, [detail.data, id]);
 
+  // Live updates start only after the first detail load, from the sequence
+  // that load already covers, so the server does not replay events the read
+  // model already reflects. Bursts of events share one coalesced refresh, and
+  // the polling fallback runs only while the stream is disconnected.
   useEffect(() => {
-    if (!id || typeof EventSource === "undefined") return;
-    const params = new URLSearchParams({
-      workerRunId: id,
-      afterSequence: String(latestSequence.current),
-    });
-    const source = new EventSource(`/api/app/workers/events/stream?${params.toString()}`, {
-      withCredentials: true,
-    });
-    const refresh = () => {
-      void refreshDetail();
-    };
-    const onWorkerEvent = (event: MessageEvent<string>) => {
-      try {
-        const parsed = JSON.parse(event.data) as { sequence?: number };
-        if (typeof parsed.sequence === "number") {
-          latestSequence.current = Math.max(latestSequence.current, parsed.sequence);
+    if (!id || !detailLoaded) return;
+    const refresher = createRefreshCoalescer(refreshDetail);
+    let streamOpen = false;
+    let source: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      const afterSequence =
+        latestSequence.current.runId === id ? latestSequence.current.sequence : 0;
+      const params = new URLSearchParams({
+        workerRunId: id,
+        afterSequence: String(afterSequence),
+      });
+      source = new EventSource(`/api/app/workers/events/stream?${params.toString()}`, {
+        withCredentials: true,
+      });
+      const onWorkerEvent = (event: MessageEvent<string>) => {
+        try {
+          const parsed = JSON.parse(event.data) as { sequence?: number };
+          if (typeof parsed.sequence === "number" && latestSequence.current.runId === id) {
+            latestSequence.current.sequence = Math.max(
+              latestSequence.current.sequence,
+              parsed.sequence,
+            );
+          }
+        } catch {
+          // The read model remains authoritative; a malformed notification only triggers refresh.
         }
-      } catch {
-        // The read model remains authoritative; a malformed notification only triggers refresh.
-      }
-      refresh();
-    };
-    source.addEventListener("worker.event", onWorkerEvent as EventListener);
-    source.addEventListener("worker.stream.error", refresh);
-    source.onerror = refresh;
-    const pollingFallback = window.setInterval(refresh, 15_000);
+        refresher.request();
+      };
+      source.onopen = () => {
+        streamOpen = true;
+      };
+      source.addEventListener("worker.event", onWorkerEvent as EventListener);
+      source.addEventListener("worker.stream.error", () => refresher.request());
+      // The server ends each stream after a bounded duration or event count and
+      // the browser reconnects with Last-Event-ID, which replays anything
+      // missed. A disconnect therefore needs no refresh of its own; polling
+      // covers the gap until the stream is open again.
+      source.onerror = () => {
+        streamOpen = false;
+      };
+    }
+    const pollingFallback = window.setInterval(() => {
+      if (!streamOpen) refresher.request();
+    }, 15_000);
     return () => {
       window.clearInterval(pollingFallback);
-      source.close();
+      refresher.dispose();
+      source?.close();
     };
-  }, [id, refreshDetail]);
+  }, [id, detailLoaded, refreshDetail]);
 
+  // A failed background refresh keeps the loaded run on screen with a stale
+  // notice; only a run that never loaded renders the error state.
   const accessibleState = workerRunDetailAccessibleState({
     loading: detail.loading,
-    error: detail.error,
-    hasDetail: detail.data !== null,
+    error: detailLoaded ? null : detail.error,
+    hasDetail: detailLoaded,
   });
   const run = detail.data?.run;
 
@@ -198,7 +230,7 @@ export function WorkerRunDetailView() {
                 label="Stop"
                 busy={busy === "stop"}
                 disabled={busy !== null}
-                onClick={() => runControl("stop")}
+                onClick={() => setPendingConfirm("stop")}
               />
             )}
             {run.controls.canRevokeDeployment && (
@@ -206,7 +238,7 @@ export function WorkerRunDetailView() {
                 label="Revoke deployment"
                 busy={busy === "revoke"}
                 disabled={busy !== null}
-                onClick={() => runControl("revoke")}
+                onClick={() => setPendingConfirm("revoke")}
               />
             )}
           </>
@@ -234,6 +266,51 @@ export function WorkerRunDetailView() {
           <span className="mono muted">event {run.rollup.computedThroughSequence}</span>
         </div>
 
+        <ConfirmDialog
+          open={pendingConfirm === "stop"}
+          title={`Stop Worker run ${run.definition.name}?`}
+          description={
+            <>
+              Run <span className="mono">{run.id}</span> ends now and cannot be resumed. Its
+              deployment stays active for later activations.
+            </>
+          }
+          confirmLabel="Stop run"
+          onConfirm={() => {
+            setPendingConfirm(null);
+            runControl("stop");
+          }}
+          onCancel={() => setPendingConfirm(null)}
+        />
+        <ConfirmDialog
+          open={pendingConfirm === "revoke"}
+          title={`Revoke deployment ${run.deployment.id}?`}
+          description={
+            <>
+              Revoking is permanent. Deployment <span className="mono">{run.deployment.id}</span> of{" "}
+              {run.definition.name} stops accepting activations and its active runs, including this
+              one, end. The deployment cannot be restored; deploy again to resume work.
+            </>
+          }
+          confirmLabel="Revoke deployment"
+          onConfirm={() => {
+            setPendingConfirm(null);
+            runControl("revoke");
+          }}
+          onCancel={() => setPendingConfirm(null)}
+        />
+        {detail.stale && (
+          <div
+            className="card"
+            role="status"
+            style={{ padding: "12px 14px", marginBottom: 14, color: "var(--warn)" }}
+          >
+            Showing the last loaded state. Refreshing this run failed: {detail.error}{" "}
+            <button type="button" className="btn btn-sm" onClick={() => void detail.refresh()}>
+              Retry
+            </button>
+          </div>
+        )}
         <MutationError error={workerAction.error} />
         {actionNotice && <Notice>{actionNotice}</Notice>}
 

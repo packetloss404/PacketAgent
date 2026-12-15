@@ -1,24 +1,54 @@
+import { useState } from "react";
 import { I } from "../icons";
 import { useApiData } from "../useApiData";
 import { useMutation } from "../useMutation";
+import { removeWebhookCopy, rotateWebhookCopy } from "../confirm-copy";
+import { CopyTextButton } from "../CopyTextButton";
+import { agentWebhookUrl } from "../webhook-url";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { MutationError } from "@/components/MutationError";
 import { api } from "@/lib/api";
 
+type WebhookActionInput = { kind: "rotate" | "remove"; agentId: string; agentName: string };
+
+function currentOrigin(): string {
+  return typeof window === "undefined" ? "" : window.location.origin;
+}
+
 export function WebhooksView() {
   const agents = useApiData(() => api.listAgents(), []);
+  const [confirmTarget, setConfirmTarget] = useState<WebhookActionInput | null>(null);
+  // The full token is returned exactly once by the rotate call; the list only
+  // carries a masked preview afterwards, so hold it here until dismissed.
+  const [revealed, setRevealed] = useState<{ agentId: string; url: string } | null>(null);
   const webhookAction = useMutation(
-    async ({ kind, agentId }: { kind: "rotate" | "remove"; agentId: string }) => {
-      if (kind === "rotate") await api.rotateAgentWebhook(agentId);
-      else await api.removeAgentWebhook(agentId);
+    async ({ kind, agentId }: WebhookActionInput) => {
+      if (kind === "rotate") return api.rotateAgentWebhook(agentId);
+      await api.removeAgentWebhook(agentId);
+      return null;
     },
     {
-      onSuccess: () => agents.refresh(),
+      onSuccess: async (token, { kind, agentId }) => {
+        if (kind === "rotate" && token) {
+          setRevealed({ agentId, url: agentWebhookUrl(currentOrigin(), token) });
+        } else if (revealed?.agentId === agentId) {
+          setRevealed(null);
+        }
+        await agents.refresh();
+      },
       successToast: (_result, { kind }) =>
-        kind === "rotate" ? "Webhook token rotated." : "Webhook removed.",
+        kind === "rotate"
+          ? "Webhook token rotated. Copy the new URL now; it is shown only once."
+          : "Webhook removed.",
       inlineError: true,
     },
   );
   const webhookAgents = (agents.data ?? []).filter((a) => a.triggerKind === "webhook");
+  const confirmCopy = confirmTarget
+    ? confirmTarget.kind === "rotate"
+      ? rotateWebhookCopy(confirmTarget.agentName)
+      : removeWebhookCopy(confirmTarget.agentName)
+    : null;
 
   const events = [
     "run.started",
@@ -71,7 +101,10 @@ export function WebhooksView() {
                 type="button"
                 className="btn btn-sm"
                 disabled={webhookAction.pending}
-                onClick={() => void webhookAction.run({ kind: "rotate", agentId: a.id })}
+                aria-label={`Rotate webhook token for ${a.name}`}
+                onClick={() =>
+                  setConfirmTarget({ kind: "rotate", agentId: a.id, agentName: a.name })
+                }
               >
                 <I.refresh size={12} />{" "}
                 {webhookAction.activeInput?.agentId === a.id &&
@@ -85,11 +118,16 @@ export function WebhooksView() {
                 style={{ padding: "3px 8px", color: "var(--danger)" }}
                 aria-label={`Remove webhook for ${a.name}`}
                 disabled={webhookAction.pending}
-                onClick={() => void webhookAction.run({ kind: "remove", agentId: a.id })}
+                onClick={() =>
+                  setConfirmTarget({ kind: "remove", agentId: a.id, agentName: a.name })
+                }
               >
                 <I.trash size={12} />
               </button>
             </div>
+            {revealed?.agentId === a.id ? (
+              <WebhookUrlReveal url={revealed.url} onDismiss={() => setRevealed(null)} />
+            ) : null}
           </div>
         ))}
         {webhookAgents.length === 0 && !agents.loading && (
@@ -98,6 +136,19 @@ export function WebhooksView() {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmTarget !== null}
+        title={confirmCopy?.title ?? ""}
+        description={confirmCopy?.description}
+        confirmLabel={confirmCopy?.confirmLabel}
+        busy={webhookAction.pending}
+        onCancel={() => setConfirmTarget(null)}
+        onConfirm={() => {
+          if (!confirmTarget) return;
+          void webhookAction.run(confirmTarget).finally(() => setConfirmTarget(null));
+        }}
+      />
 
       <div className="card" style={{ padding: 18 }}>
         <div className="h3" style={{ fontSize: 14, marginBottom: 10 }}>
@@ -124,6 +175,48 @@ export function WebhooksView() {
             </span>
           ))}
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function WebhookUrlReveal({ url, onDismiss }: { url: string; onDismiss: () => void }) {
+  return (
+    <div
+      role="region"
+      aria-label="New webhook URL"
+      style={{
+        borderTop: "1px solid var(--line)",
+        padding: "12px 16px",
+        display: "grid",
+        gap: 8,
+        background: "var(--bg-elev)",
+      }}
+    >
+      <div className="mono" style={{ fontSize: 11, color: "var(--warn)" }}>
+        New webhook URL. Copy it now: after you dismiss this or reload, only a masked preview is
+        shown.
+      </div>
+      <code
+        className="mono"
+        style={{
+          fontSize: 11.5,
+          padding: "8px 10px",
+          background: "var(--ink)",
+          border: "1px solid var(--line)",
+          borderRadius: 6,
+          color: "var(--silver-100)",
+          wordBreak: "break-all",
+          userSelect: "all",
+        }}
+      >
+        POST {url}
+      </code>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <CopyTextButton text={url} label="Copy URL" />
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onDismiss}>
+          I have copied it
+        </button>
       </div>
     </div>
   );

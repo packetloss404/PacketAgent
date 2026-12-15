@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type SMTPTransport from "nodemailer/lib/smtp-transport";
 import { WorkerNetworkError } from "./network.js";
-import { createWorkerSmtpClient, type WorkerSmtpClientDeps } from "./smtp.js";
+import {
+  createWorkerSmtpClient,
+  type WorkerSmtpClientDeps,
+  type WorkerSmtpSentMessage,
+} from "./smtp.js";
 
 const baseConfig = {
   host: "smtp.example.com",
@@ -132,7 +136,7 @@ test("Worker SMTP closes the transport exactly once when the run is aborted", as
         return {
           async sendMail() {
             markStarted?.();
-            return await new Promise<SMTPTransport.SentMessageInfo>(() => {});
+            return await new Promise<WorkerSmtpSentMessage>(() => {});
           },
           close() {
             closes += 1;
@@ -209,7 +213,7 @@ function deps(overrides: Partial<WorkerSmtpClientDeps> = {}): WorkerSmtpClientDe
   };
 }
 
-function smtpResult(): SMTPTransport.SentMessageInfo {
+function smtpResult(): WorkerSmtpSentMessage & Record<string, unknown> {
   return {
     envelope: { from: "noreply@example.com", to: ["ada@example.com"] },
     messageId: "message-1\r\ninjected",

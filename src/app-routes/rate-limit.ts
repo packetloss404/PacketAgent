@@ -1,7 +1,13 @@
 import type { Context } from "hono";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { createHash } from "node:crypto";
-import { mutateStoreAsync, upsertRateLimit } from "../packetagent-store.js";
+import {
+  mutateStoreAsync,
+  rateLimitRepository,
+  resolvePacketAgentStoreMode,
+  upsertRateLimit,
+  type RateLimitUpsertInput,
+} from "../packetagent-store.js";
 import {
   configuredNonNegativeInteger,
   configuredPositiveInteger,
@@ -20,17 +26,69 @@ export const INVITATION_RATE_LIMIT = {
   maxAttemptsEnv: "PACKETAGENT_INVITATION_RATE_LIMIT_MAX_ATTEMPTS",
   windowMsEnv: "PACKETAGENT_INVITATION_RATE_LIMIT_WINDOW_MS",
 };
+/**
+ * Per-account limit on credential attempts, keyed by the submitted email only.
+ * The IP+email bucket above stops one client hammering one account; this one
+ * stops a spray of one account from many addresses.
+ *
+ * Trade-off: the bucket is counted before the password is checked and is not
+ * tied to the caller, so anyone who knows an address can exhaust it (100
+ * attempts per 15 minutes by default, reachable from a handful of client
+ * addresses) and block that account's sign-in, correct password included,
+ * until the window resets. Existing sessions are unaffected. The looser limit
+ * only raises the attacker's cost; it does not prevent this lockout. Operators
+ * who prefer availability over spray resistance can raise the limit through
+ * the environment variables below.
+ */
+export const AUTH_ACCOUNT_RATE_LIMIT = {
+  maxAttempts: 100,
+  windowMs: 15 * 60_000,
+  maxAttemptsEnv: "PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS",
+  windowMsEnv: "PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_WINDOW_MS",
+};
 const RATE_LIMIT_MAX_BUCKETS = 5_000;
+
+type RateLimitOptions = {
+  maxAttempts: number;
+  windowMs: number;
+  maxAttemptsEnv: string;
+  windowMsEnv: string;
+};
 
 export async function enforceRateLimit(
   c: Context,
   scope: string,
-  options: { maxAttempts: number; windowMs: number; maxAttemptsEnv: string; windowMsEnv: string },
+  options: RateLimitOptions,
   identifier?: string | null,
+) {
+  await enforceBucket(c, scope, `${scope}:${hashedClientKey(clientKey(c, identifier))}`, options);
+}
+
+/**
+ * Limits attempts against one account regardless of the client network
+ * address. A missing or blank identifier is a no-op (the per-client bucket
+ * still applies).
+ */
+export async function enforceAccountRateLimit(
+  c: Context,
+  scope: string,
+  options: RateLimitOptions,
+  identifier: string | null | undefined,
+) {
+  const normalizedId = typeof identifier === "string" ? identifier.trim().toLowerCase() : "";
+  if (!normalizedId) return;
+  await enforceBucket(c, scope, `${scope}:${hashedClientKey(`account|${normalizedId}`)}`, options);
+}
+
+async function enforceBucket(
+  c: Context,
+  scope: string,
+  bucketId: string,
+  options: RateLimitOptions,
 ) {
   const timestamp = Date.now();
   const input = {
-    bucketId: `${scope}:${hashedClientKey(clientKey(c, identifier))}`,
+    bucketId,
     scope,
     maxAttempts: configuredPositiveInteger(options.maxAttemptsEnv, options.maxAttempts),
     windowMs: configuredPositiveInteger(options.windowMsEnv, options.windowMs),
@@ -42,11 +100,19 @@ export async function enforceRateLimit(
   };
 
   applyRateLimitDecision(c, timestamp, await distributedRateLimitUpsert(input));
-  applyRateLimitDecision(
-    c,
-    timestamp,
-    await mutateStoreAsync((data) => upsertRateLimit(data, input)),
-  );
+  applyRateLimitDecision(c, timestamp, await localRateLimitUpsert(input));
+}
+
+// SQLite has a row-level rate-limit repository that updates one bucket under
+// its own short transaction, instead of loading and re-persisting the whole
+// store per auth attempt. JSON and managed Postgres keep the store mutation
+// (the repository's JSON path is synchronous and cannot serve managed mode).
+async function localRateLimitUpsert(input: RateLimitUpsertInput): Promise<number | null> {
+  const resolution = resolvePacketAgentStoreMode();
+  if (resolution.mode === "sqlite" && resolution.managedDatabaseUrlKeys.length === 0) {
+    return rateLimitRepository().upsert(input);
+  }
+  return mutateStoreAsync((data) => upsertRateLimit(data, input));
 }
 
 async function distributedRateLimitUpsert(input: {

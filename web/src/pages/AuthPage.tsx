@@ -126,8 +126,8 @@ export default function AuthPage({ mode }: { mode: "sign-in" | "sign-up" }) {
               style={{ maxWidth: 540, fontSize: 15.5, lineHeight: 1.6, marginTop: 24 }}
             >
               {mode === "sign-up"
-                ? "A self-hosted workbench for activation tracking, workflow drafting, and persistent agents — across Anthropic, OpenAI, MiniMax, and Ollama."
-                : "Resume your workspace. Pick up briefs, plans, blockers, validation evidence, runs, and agent telemetry where you left them."}
+                ? "A self-hosted runtime for durable Workers: woken by schedules and events, bounded by budgets and permissions, and auditable end to end."
+                : "Resume your workspace: Worker runs, approvals, checkpoints, evidence, and agent telemetry are where you left them."}
             </p>
 
             <div
@@ -139,7 +139,10 @@ export default function AuthPage({ mode }: { mode: "sign-in" | "sign-up" }) {
                 gap: 10,
               }}
             >
-              <FactRow label="PROVIDERS" value="Anthropic · OpenAI · MiniMax · Ollama" />
+              <FactRow
+                label="PROVIDERS"
+                value="Anthropic · OpenAI · Gemini · OpenRouter · MiniMax · Ollama / OpenAI-compatible"
+              />
               <FactRow label="SECRETS" value="AES-256-GCM at rest · masked on read" />
               <FactRow label="RUNTIME" value="Persistent job queue · cron · SSE stream" />
             </div>
@@ -295,7 +298,7 @@ export default function AuthPage({ mode }: { mode: "sign-in" | "sign-up" }) {
           }}
         >
           <span className="mono muted" style={{ fontSize: 11 }}>
-            © PacketAgent · v0.1.0
+            © PacketAgent · v{brand.version}
           </span>
           <span className="mono muted" style={{ fontSize: 11, marginLeft: "auto" }}>
             self-hosted · MIT

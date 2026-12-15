@@ -55,6 +55,7 @@ import {
 } from "../workers/package/trust.js";
 import {
   PACKET_PRODUCT_OPERATIONS,
+  isValidPacketProductCredentialRef,
   type PacketProductCredentialMetadata,
   type PacketProductOperation,
   type PacketProductSigningKeyRecord,
@@ -571,28 +572,120 @@ export function backupDatabase(options: DbCliOptions = {}): BackupResult {
     );
   mkdirSync(dirname(backupPath), { recursive: true });
 
-  const db = new DatabaseSync(dbPath);
+  // `VACUUM INTO` writes a transactionally consistent snapshot from one read
+  // transaction, so it is safe while the server keeps writing. Copying the file
+  // after a checkpoint is not: a busy checkpoint or a concurrent write leaves a
+  // torn copy. Snapshot to a temp file, verify it, then move it into place.
+  const tempPath = `${backupPath}.${process.pid}.tmp`;
+  rmSync(tempPath, { force: true });
   try {
-    db.exec("pragma wal_checkpoint(full)");
-  } finally {
-    db.close();
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`pragma busy_timeout = ${SQLITE_BACKUP_BUSY_TIMEOUT_MS}`);
+      db.prepare("vacuum into ?").run(tempPath);
+    } finally {
+      db.close();
+    }
+    assertSqliteIntegrity(tempPath, "backup");
+    renameSync(tempPath, backupPath);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
   }
-
-  copyFileSync(dbPath, backupPath);
   return { command: "backup", dbPath, backupPath };
 }
 
-export function restoreDatabase(options: DbCliOptions = {}): RestoreResult {
+const SQLITE_BACKUP_BUSY_TIMEOUT_MS = 5_000;
+const DEFAULT_SCHEDULER_LEADER_FILE_PATH = "data/scheduler-leader.json";
+
+/** Fail unless `pragma integrity_check` reports exactly "ok". */
+export function assertSqliteIntegrity(path: string, context: string): void {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const rows = db.prepare("pragma integrity_check").all() as Array<{
+      integrity_check?: unknown;
+    }>;
+    const messages = rows.map((row) => String(row.integrity_check));
+    if (messages.length !== 1 || messages[0] !== "ok") {
+      throw new Error(
+        `${context} failed SQLite integrity_check: ${messages.slice(0, 5).join("; ")}`,
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export interface RestoreDatabaseOptions extends DbCliOptions {
+  /** Replace the database even when a server or scheduler appears to be using it. */
+  force?: boolean;
+  /** Scheduler file leader lock to check; defaults to PACKETAGENT_SCHEDULER_LEADER_FILE_PATH. */
+  schedulerLeaderFilePath?: string;
+}
+
+/**
+ * Reasons to believe a live process is using `dbPath`: an unexpired scheduler
+ * file leader lock, or a connection currently holding a SQLite lock. The server
+ * opens a connection per operation, so an idle server can still go undetected;
+ * stop it before restoring.
+ */
+export function detectLiveDatabaseUse(
+  dbPath: string,
+  schedulerLeaderFilePath = process.env.PACKETAGENT_SCHEDULER_LEADER_FILE_PATH ??
+    DEFAULT_SCHEDULER_LEADER_FILE_PATH,
+  nowMs = Date.now(),
+): string | null {
+  const lockPath = resolve(schedulerLeaderFilePath);
+  if (existsSync(lockPath)) {
+    try {
+      const state = JSON.parse(readFileSync(lockPath, "utf8")) as {
+        processId?: unknown;
+        expiresAt?: unknown;
+      };
+      if (typeof state.expiresAt === "number" && state.expiresAt > nowMs) {
+        return `scheduler leader lock ${lockPath} is held by ${String(state.processId)} until ${new Date(state.expiresAt).toISOString()}`;
+      }
+    } catch {
+      // An unreadable lock file is not evidence of a live holder.
+    }
+  }
+  if (!existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("pragma busy_timeout = 0");
+    try {
+      db.exec("begin exclusive");
+    } catch (error) {
+      return `database ${dbPath} is locked by another connection (${error instanceof Error ? error.message : String(error)})`;
+    }
+    db.exec("rollback");
+  } finally {
+    db.close();
+  }
+  return null;
+}
+
+export function restoreDatabase(options: RestoreDatabaseOptions = {}): RestoreResult {
   const dbPath = options.dbPath ?? DEFAULT_DB_PATH;
   const backupPath = options.backupPath;
   if (!backupPath) throw new Error("restore requires --backup-path=<path>");
   if (!existsSync(backupPath)) throw new Error(`backup not found: ${backupPath}`);
+
+  if (!options.force) {
+    const liveUse = detectLiveDatabaseUse(dbPath, options.schedulerLeaderFilePath);
+    if (liveUse) {
+      throw new Error(
+        `restore refused: ${liveUse}. Stop the server and scheduler first, or pass --force.`,
+      );
+    }
+  }
 
   mkdirSync(dirname(dbPath), { recursive: true });
   const tempPath = resolve(dirname(dbPath), `${basename(dbPath)}.restore-${process.pid}.tmp`);
   copyFileSync(backupPath, tempPath);
 
   try {
+    assertSqliteIntegrity(tempPath, "restore validation");
     const migrated = migrateDatabase({ ...options, dbPath: tempPath });
     const validation = migrationStatus({ ...options, dbPath: tempPath });
     if (validation.pending.length > 0) {
@@ -2690,6 +2783,11 @@ export interface PacketProductCredentialIssueOptions {
   readonly displayName?: string;
   readonly expiresAt?: string;
   readonly requirePackageSignature?: boolean;
+  /**
+   * Vault references packages accepted through this credential may bind.
+   * Omitted means none.
+   */
+  readonly allowedCredentialRefs?: readonly string[];
 }
 
 export interface PacketProductCredentialIssueResult {
@@ -2720,6 +2818,9 @@ export async function issuePacketProductCredential(
       options.operations && options.operations.length > 0
         ? options.operations
         : PACKET_PRODUCT_OPERATIONS,
+    ...(options.allowedCredentialRefs && options.allowedCredentialRefs.length > 0
+      ? { allowedCredentialRefs: options.allowedCredentialRefs }
+      : {}),
     ...(options.requirePackageSignature ? { requirePackageSignature: true } : {}),
     ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
     createdBy: { type: "system", id: "packetagent.db-cli" },
@@ -2746,10 +2847,14 @@ export function parsePacketProductCredentialIssueArgs(
   const subjectId = readFlagValue(args, "--subject");
   const displayName = readFlagValue(args, "--display-name");
   const expiresAt = readFlagValue(args, "--expires-at");
+  const credentialRefsCsv = readFlagValue(args, "--allowed-credential-refs");
   return {
     workspaceId,
     ...(product ? { product } : {}),
     ...(operationsCsv ? { operations: parsePacketProductOperationsCsv(operationsCsv) } : {}),
+    ...(credentialRefsCsv
+      ? { allowedCredentialRefs: parsePacketProductCredentialRefsCsv(credentialRefsCsv) }
+      : {}),
     ...(subjectId ? { subjectId } : {}),
     ...(displayName ? { displayName } : {}),
     ...(expiresAt ? { expiresAt } : {}),
@@ -2772,6 +2877,24 @@ export function parsePacketProductOperationsCsv(csv: string): readonly PacketPro
     );
   }
   return operations as PacketProductOperation[];
+}
+
+export function parsePacketProductCredentialRefsCsv(csv: string): readonly string[] {
+  const references = csv
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  const invalid = references.filter((reference) => !isValidPacketProductCredentialRef(reference));
+  if (references.length === 0 || invalid.length > 0) {
+    throw new Error(
+      "--allowed-credential-refs must be a comma-separated list of opaque vault:<name> references" +
+        (invalid.length > 0 ? ` (invalid: ${invalid.length})` : ""),
+    );
+  }
+  if (new Set(references).size !== references.length) {
+    throw new Error("--allowed-credential-refs must not repeat a reference");
+  }
+  return references;
 }
 
 function readFlagValue(args: readonly string[], flag: string): string | undefined {
@@ -2800,8 +2923,11 @@ function writePacketProductCredentialUsage(): void {
   console.error(
     "Usage: node --import tsx src/db/cli.ts packet-product-credential issue --workspace <id> " +
       "[--product PacketADE|PacketBench|PacketChat] [--operations <csv>] [--subject <id>] " +
-      "[--display-name <name>] [--expires-at <iso-timestamp>] [--require-signature]\n" +
+      "[--display-name <name>] [--expires-at <iso-timestamp>] [--require-signature] " +
+      "[--allowed-credential-refs <vault:a,vault:b>]\n" +
       `Supported operations (default: all): ${PACKET_PRODUCT_OPERATIONS.join(",")}\n` +
+      "Allowed credential refs (default: none) cap which vault: references deployed " +
+      "packages may declare; packages declaring any other reference are rejected.\n" +
       "Token prefixes: PacketADE->pkade, PacketBench->pkbench, PacketChat->pkchat. " +
       "The <prefix>.<credentialId>.<secret> token is printed exactly once; " +
       "PacketAgent stores only its digest.",
@@ -3028,7 +3154,8 @@ export async function runDbCli(argv = process.argv.slice(2)): Promise<number> {
       return 0;
     }
     if (command === "restore") {
-      console.log(JSON.stringify(restoreDatabase(options), null, 2));
+      const restoreOptions = { ...options, force: args.includes("--force") };
+      console.log(JSON.stringify(restoreDatabase(restoreOptions), null, 2));
       return 0;
     }
     if (command === "seed-db") {

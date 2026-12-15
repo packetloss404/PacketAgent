@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { assertPermission, type WorkspacePermission } from "./rbac.js";
-import { requireAuthenticatedContext } from "./packetagent-services.js";
+import { requireAuthenticatedContextAsync } from "./packetagent-services.js";
 import { findWorkspaceMembership, loadStoreAsync } from "./packetagent-store.js";
 import {
   getWorkflowTemplate,
@@ -16,7 +16,7 @@ import {
 } from "./workflow-service.js";
 import { redactedErrorMessage } from "./security/redaction.js";
 
-type AuthenticatedContext = ReturnType<typeof requireAuthenticatedContext>;
+type AuthenticatedContext = Awaited<ReturnType<typeof requireAuthenticatedContextAsync>>;
 type WorkflowServiceFunction = (context: AuthenticatedContext, input?: unknown) => unknown;
 type WorkflowServiceModule = Record<string, unknown>;
 
@@ -228,7 +228,7 @@ workflowRoutes.post("/release-confirmation", (c) =>
 
 workflowRoutes.get("/templates", async (c) => {
   try {
-    const context = requireAuthenticatedContext(c);
+    const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, "viewWorkspace");
     return c.json({ templates: listWorkflowTemplates() });
   } catch (error) {
@@ -238,7 +238,7 @@ workflowRoutes.get("/templates", async (c) => {
 
 workflowRoutes.post("/templates/:templateId/apply", async (c) => {
   try {
-    const context = requireAuthenticatedContext(c);
+    const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, "editWorkflow");
     const result = await applyWorkflowTemplateAsync(context, c.req.param("templateId"));
     return c.json(result);
@@ -249,7 +249,7 @@ workflowRoutes.post("/templates/:templateId/apply", async (c) => {
 
 workflowRoutes.post("/generate-from-prompt", async (c) => {
   try {
-    const context = requireAuthenticatedContext(c);
+    const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, "editWorkflow");
     const body = (await readJsonBody(c)) as { prompt?: string; apply?: boolean } | undefined;
     const prompt = body?.prompt ?? "";
@@ -275,7 +275,7 @@ workflowRoutes.post("/generate-from-prompt", async (c) => {
 
 workflowRoutes.post("/plan-mode", async (c) => {
   try {
-    const context = requireAuthenticatedContext(c);
+    const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, "editWorkflow");
     const result = await llmPlanMode(context);
     return c.json(result);
@@ -286,7 +286,7 @@ workflowRoutes.post("/plan-mode", async (c) => {
 
 workflowRoutes.post("/plan-mode/apply", async (c) => {
   try {
-    const context = requireAuthenticatedContext(c);
+    const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, "editWorkflow");
     const body = (await readJsonBody(c)) as
       | { planItems?: { summary: string; status?: string }[] }
@@ -372,7 +372,7 @@ async function runWorkflowOperation(
   permission: WorkspacePermission = "viewWorkspace",
 ) {
   try {
-    const context = requireAuthenticatedContext(c);
+    const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, permission);
     const service = await loadWorkflowService();
     if (!service) {

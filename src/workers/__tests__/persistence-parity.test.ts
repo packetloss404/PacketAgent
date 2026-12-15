@@ -424,6 +424,7 @@ async function runPacketProductTrustPersistence(): Promise<string> {
     workspaceId: "alpha",
     subjectId: "packetade:backend-parity",
     allowedOperations: ["package.validate", "package.deploy", "run.list_events", "run.ack_events"],
+    allowedCredentialRefs: ["vault:release-api"],
     createdBy: ACTOR,
   });
   const workerPackage = JSON.parse(

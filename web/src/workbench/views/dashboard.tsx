@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { I } from "../icons";
 import { Topbar, Stat, PanelHeader } from "../Shell";
 import { useApiData } from "../useApiData";
@@ -78,7 +78,7 @@ export function DashboardView() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(4, 1fr)",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))",
             gap: 10,
             marginBottom: 18,
           }}
@@ -107,7 +107,7 @@ export function DashboardView() {
           />
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 16 }}>
+        <div className="dash-split">
           <div className="card" style={{ overflow: "hidden" }}>
             <PanelHeader
               title="Recent agents"
@@ -136,10 +136,12 @@ export function DashboardView() {
               </div>
             )}
             {recentAgents.map((a, i) => (
-              <div
+              <Link
                 key={a.id}
-                onClick={() => setActive("agents")}
+                to={`/agents/${encodeURIComponent(a.id)}`}
                 style={{
+                  color: "inherit",
+                  textDecoration: "none",
                   display: "grid",
                   gridTemplateColumns: "26px 1fr auto auto",
                   alignItems: "center",
@@ -179,7 +181,7 @@ export function DashboardView() {
                 <span className="mono muted" style={{ fontSize: 11 }}>
                   {formatRelativeTime(a.updatedAt)}
                 </span>
-              </div>
+              </Link>
             ))}
           </div>
 

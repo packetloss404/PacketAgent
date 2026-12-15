@@ -41,7 +41,6 @@ import type {
   BootstrapPayload,
   ConfirmWorkflowReleaseInput,
   ProviderRecord,
-  PublicDashboardPayload,
   RunAgentInput,
   RunAgentResponse,
   SaveAgentInput,
@@ -100,6 +99,8 @@ import type {
   WorkerRunSummary,
 } from "@/lib/types";
 import { pushExternalToast } from "@/context/toast-state";
+import { currentAuthEpoch, notifyAuthExpired } from "@/context/auth-state";
+import { idempotencyKey } from "@/lib/idempotency";
 
 let lastAuthToastAt = 0;
 const CSRF_COOKIE_NAME = "packetagent_csrf";
@@ -123,7 +124,15 @@ type BuilderModelRoutingPresetSurfacePayload = {
   };
 };
 
-async function j<T>(url: string, init?: RequestInit): Promise<T> {
+/**
+ * Background reads (polls) pass `silent: true` so a failing server does not
+ * raise the same "Server error" toast on every tick; callers show the state.
+ */
+type RequestOptions = RequestInit & { silent?: boolean };
+
+async function j<T>(url: string, requestInit?: RequestOptions): Promise<T> {
+  const { silent = false, ...init } = requestInit ?? {};
+  const authEpoch = currentAuthEpoch();
   const csrfToken = csrfTokenForRequest(init);
   const response = await fetch(url, {
     credentials: "include",
@@ -145,10 +154,14 @@ async function j<T>(url: string, init?: RequestInit): Promise<T> {
     ) as Error & { status?: number; surfaced?: boolean };
     error.status = response.status;
     if (response.status === 401 && !url.includes("/api/auth/")) {
-      // Session expiry is announced once (throttled); callers must not re-toast it.
-      error.surfaced = true;
+      // Session expiry clears the session in AuthProvider, which renders the
+      // sign-in path at the current URL. /api/auth/* calls are excluded so the
+      // session bootstrap and the sign-in form never loop through this branch.
+      // Expiry is announced once (throttled); callers must not re-toast it.
+      const expiry = notifyAuthExpired(authEpoch);
+      error.surfaced = expiry !== "ignored";
       const now = Date.now();
-      if (now - lastAuthToastAt > 4000) {
+      if (expiry === "cleared" && now - lastAuthToastAt > 4000) {
         lastAuthToastAt = now;
         pushExternalToast({
           tone: "warn",
@@ -156,7 +169,7 @@ async function j<T>(url: string, init?: RequestInit): Promise<T> {
           description: "Please sign in again to continue.",
         });
       }
-    } else if (response.status >= 500) {
+    } else if (response.status >= 500 && !silent) {
       error.surfaced = true;
       pushExternalToast({
         tone: "error",
@@ -242,23 +255,59 @@ async function streamSse(
     error.status = response.status;
     throw error;
   }
-  const reader = response.body.getReader();
+  await readBuilderEventStream(response.body, onEvent);
+}
+
+/**
+ * Reads a Builder SSE body until its terminal `done` or `error` event.
+ *
+ * A body that ends without a terminal event (proxy timeout, server crash,
+ * dropped connection) rejects with "Stream ended unexpectedly" so callers can
+ * leave their streaming state instead of waiting forever. Any event still in
+ * the buffer when the body ends is parsed first, so a terminal event that is
+ * not followed by a blank line still counts.
+ */
+export async function readBuilderEventStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (event: BuilderStreamEvent) => void,
+): Promise<void> {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  // Returns true once a terminal event was delivered.
+  const drain = (final: boolean): boolean => {
+    buffer = buffer.replace(/\r\n/g, "\n");
+    let separator: number;
+    while ((separator = buffer.indexOf("\n\n")) !== -1) {
+      const raw = buffer.slice(0, separator);
+      buffer = buffer.slice(separator + 2);
+      if (deliver(raw)) return true;
+    }
+    if (final && buffer.trim()) {
+      const raw = buffer;
+      buffer = "";
+      return deliver(raw);
+    }
+    return false;
+  };
+  const deliver = (raw: string): boolean => {
+    const parsed = parseSseChunk(raw);
+    if (!parsed) return false;
+    onEvent(parsed);
+    return parsed.type === "done" || parsed.type === "error";
+  };
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        if (drain(true)) return;
+        throw new Error("Stream ended unexpectedly");
+      }
       buffer += decoder.decode(value, { stream: true });
-      let separator: number;
-      while ((separator = buffer.indexOf("\n\n")) !== -1) {
-        const raw = buffer.slice(0, separator);
-        buffer = buffer.slice(separator + 2);
-        const parsed = parseSseChunk(raw);
-        if (parsed) {
-          onEvent(parsed);
-          if (parsed.type === "done" || parsed.type === "error") return;
-        }
+      if (drain(false)) {
+        await reader.cancel().catch(() => {});
+        return;
       }
     }
   } finally {
@@ -322,7 +371,6 @@ export const api = {
     invitationToken?: string;
   }) => j<Session>("/api/auth/register", { method: "POST", body: JSON.stringify(body) }),
   signOut: () => j<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
-  getPublicDashboard: () => j<PublicDashboardPayload>("/api/activation"),
   getBootstrap: () => j<BootstrapPayload>("/api/app/bootstrap"),
   getActivationDetail: () => j<ActivationDetailPayload>("/api/app/activation"),
   getHostInfo: () => j<{ lanIps: string[]; port: number }>("/api/app/host-info"),
@@ -715,13 +763,13 @@ export const api = {
   ) =>
     j<unknown>(`/api/app/workers/runs/${encodeURIComponent(runId)}/${action}`, {
       method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
+      headers: { "Idempotency-Key": idempotencyKey() },
       body: JSON.stringify({ expectedRevision }),
     }),
   revokeWorkerDeployment: (deploymentId: string, expectedRevision: number) =>
     j<unknown>(`/api/app/workers/deployments/${encodeURIComponent(deploymentId)}/revoke`, {
       method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
+      headers: { "Idempotency-Key": idempotencyKey() },
       body: JSON.stringify({ expectedRevision }),
     }),
   resolveWorkerAttention: (
@@ -733,7 +781,7 @@ export const api = {
       `/api/app/workers/attention/${encodeURIComponent(attentionId)}/${action}`,
       {
         method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
+        headers: { "Idempotency-Key": idempotencyKey() },
         body: JSON.stringify({ expectedRevision }),
       },
     ),
@@ -914,7 +962,7 @@ export const api = {
     j<{ shared: PublicSharePayload }>(`/api/public/share/${encodeURIComponent(token)}`).then(
       (p) => p.shared,
     ),
-  getOperationsHealth: () => j<unknown>("/api/app/operations/health"),
+  getOperationsHealth: () => j<unknown>("/api/app/operations/health", { silent: true }),
   listOperationsAlerts: (
     query: { severity?: string; since?: string; until?: string; limit?: number } = {},
   ) => {

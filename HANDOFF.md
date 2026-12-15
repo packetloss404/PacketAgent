@@ -1,6 +1,6 @@
 # PacketAgent handoff
 
-Updated 2026-10-28. This is the short resume document for a new working
+Updated 2026-12-15 for release 0.2.0. This is the short resume document for a new working
 session. [`BACKLOG.md`](BACKLOG.md) is the sole implementation ledger;
 [`dev/CODEX-HANDOFF.md`](dev/CODEX-HANDOFF.md) retains the detailed shipped
 inventory and gate history.
@@ -23,14 +23,17 @@ independently stoppable or revocable. Use `PacketAgent`, `packetagent`, and
   boundary. Current `PacketBench`/`packetbench` packages and frozen
   `PacketADE`/`packetade` packages both validate, while legacy credentials and
   replay namespaces remain stable.
-- `npm audit` is not clean. As of 2026-10-27 the full audit reports 9 findings
-  (2 moderate, 5 high, 2 critical) and `npm audit --omit=dev` reports 3 (1
-  moderate, 2 high), all in transitive or exactly pinned dependencies
-  (`nodemailer`, `hono`, `vite`, `zod`, `brace-expansion`,
-  `postcss-selector-parser`, `shell-quote`, `source-map-js`).
+- 0.2.0 (2026-12-15) is the first tagged release. It follows a seven-area
+  engineering review whose confirmed findings were fixed and independently
+  re-reviewed; [`CHANGELOG.md`](CHANGELOG.md) lists the changes and upgrade
+  notes, [`docs/CASE-STUDY.md`](docs/CASE-STUDY.md) the reasoning and
+  evidence, and the "0.2.0 engineering review" section of
+  [`BACKLOG.md`](BACKLOG.md) what was deliberately left open.
+- `npm audit` and `npm audit --omit=dev` both reported 0 findings on
+  2026-12-14 (down from 22 and 6 the day before). CI now fails on production
+  advisories, so re-run the command rather than trusting this line.
   [`dev/r1-dependency-advisory-audit.md`](dev/r1-dependency-advisory-audit.md)
-  owns the disposition. Earlier revisions of this file wrongly claimed a
-  zero-vulnerability audit; treat the command output as the source of truth.
+  keeps the earlier dispositions as history.
 - R7 closed the five-module ownership audit; introduced shared accessible
   async-state and tab primitives; centralized client formatting; documented a
   token-driven, incrementally migrated styling direction; and added component
@@ -66,7 +69,16 @@ The highest-value known constraints, not automatic tasks, are:
 - hosted PacketAgent Cloud and the other items named in the decision-gated
   list are outside the completed self-host MVP loops.
 
-## Last verified R7/R8 gates
+## Last verified 0.2.0 gates (2026-12-15)
+
+Run on the release candidate after all review fixes were merged: `npm run
+typecheck`, `npm run lint` and `npm run format:check` passed; `npm run
+test:api` ran 1,890 tests (1,887 passed, 3 intentionally skipped
+live-interoperability probes, 0 failed); `npm run test:web` passed 113 of
+113; `npm run build:web` succeeded; `npm audit` and `npm audit --omit=dev`
+reported 0. The GitHub release records the final gates on the tagged commit.
+
+## Earlier R7/R8 gate record (2026-10-28)
 
 - `npm run verify:docs` - all 50 tracked Markdown files, local links,
   documented npm commands, authority boundaries, backlog state, and README
@@ -127,7 +139,7 @@ as such; the rest are documented rather than silently shipped.
   is available in the workbench shell only.
 - Open: the Admin Roles, SSO, and Rate-limits tabs are read-only
   reference/status views, not editable controls.
-- Production note: the PacketAgent container on `10.80.12.12` was found
+- Production note: a private self-hosted PacketAgent container was found
   unresponsive (`/api/health` never returned, ~40% CPU sustained, ~190 TB read /
   ~124 TB written since boot, healthcheck failing) after ~7 weeks with 127,500
   unbounded terminal jobs. On 2026-10-27 it was redeployed to the fixed build

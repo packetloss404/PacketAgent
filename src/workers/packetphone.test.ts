@@ -65,6 +65,7 @@ test("PacketPhone delivery emits role-bounded deterministic controls without per
     loadStore: () => harness.data,
     credentialService: credentials,
     network: captureMessages(messages),
+    now: () => NOW,
   });
 
   const delivered = await transport.deliver({
@@ -241,6 +242,19 @@ test("PacketPhone roles cannot mint controls outside the W7 permission matrix", 
       ),
     /configuration is invalid/,
   );
+});
+
+test("PacketPhone redelivery mints live controls at delivery time, not envelope time", async () => {
+  const harness = packetPhoneHarness();
+  const redeliveredAt = new Date("2026-07-28T15:20:00.000Z");
+  const message = await harness.deliver(redeliveredAt);
+  const action = message.actions.find((entry) => entry.action === "approve_once");
+  assert.ok(action);
+  assert.equal(action.expiresAt, "2026-07-28T15:25:00.000Z");
+  const result = await harness
+    .callback(new Date("2026-07-28T15:20:30.000Z"))
+    .consume(tokenFor(message, "approve_once"));
+  assert.equal(result.disposition, "applied");
 });
 
 test("PacketPhone callbacks reject tamper, expiry, stale state, and resolved attention", async () => {
@@ -440,6 +454,7 @@ test("PacketPhone delivery classifies provider and network failures for bounded 
       loadStore: () => harness.data,
       credentialService: configCredentialService(routeConfig()),
       network,
+      now: () => NOW,
     }).deliver({
       route: harness.route,
       envelope: request.envelope,
@@ -644,7 +659,7 @@ function packetPhoneHarness(options: PacketPhoneHarnessOptions = {}) {
       request ??= appendPhoneNotification(data);
       return request;
     },
-    async deliver() {
+    async deliver(issuedAt: Date = NOW) {
       const notification = this.notification();
       const transport = createPacketPhoneNotificationTransport({
         loadStore: () => data,
@@ -652,6 +667,7 @@ function packetPhoneHarness(options: PacketPhoneHarnessOptions = {}) {
         network: captureMessage((message) => {
           captured = message;
         }),
+        now: () => issuedAt,
       });
       await transport.deliver({
         route,

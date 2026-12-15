@@ -1,4 +1,14 @@
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { PacketAgentData } from "./types.js";
 
@@ -19,9 +29,48 @@ const TRANSIENT_RENAME_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
 const RENAME_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160, 320, 640, 1000] as const;
 const renameWaitCell = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
-export function persistJsonStore(data: PacketAgentData): void {
-  mkdirSync(dirname(DATA_FILE), { recursive: true });
+// Digest and byte length of the store file as this process last read or wrote
+// it, so a mutation that changed nothing can skip rewriting the whole file (the
+// scheduler mutates the store on every 1 s poll). Only a digest is kept, never a
+// second copy of the serialized store.
+let lastKnownFile: { digest: string; size: number } | null = null;
+
+function digestOf(serialized: string): string {
+  return createHash("sha1").update(serialized).digest("hex");
+}
+
+/** Record the exact file text just read from disk as the current on-disk state. */
+export function noteJsonStoreFileContent(text: string): void {
+  lastKnownFile = { digest: digestOf(text), size: Buffer.byteLength(text) };
+}
+
+export function forgetJsonStoreFileContent(): void {
+  lastKnownFile = null;
+}
+
+export interface PersistJsonStoreOptions {
+  /**
+   * Skip the write when the serialized store is byte-identical to what this
+   * process last read or wrote and the file on disk still has that length.
+   */
+  skipIfUnchanged?: boolean;
+}
+
+/** Returns true when the file was written, false when an unchanged write was skipped. */
+export function persistJsonStore(
+  data: PacketAgentData,
+  options: PersistJsonStoreOptions = {},
+): boolean {
   const serialized = JSON.stringify(data, null, 2);
+  const digest = digestOf(serialized);
+  if (
+    options.skipIfUnchanged &&
+    lastKnownFile?.digest === digest &&
+    fileSizeIs(lastKnownFile.size)
+  ) {
+    return false;
+  }
+  mkdirSync(dirname(DATA_FILE), { recursive: true });
   // Write to a temp file in the same directory, then atomically rename it over
   // the target. rename(2) is atomic on the same filesystem (POSIX) and replaces
   // the destination on Windows/NTFS, so readers never observe a partial file.
@@ -30,15 +79,61 @@ export function persistJsonStore(data: PacketAgentData): void {
   jsonTmpFileCounter += 1;
   const tmpFile = `${DATA_FILE}.${process.pid}.${jsonTmpFileCounter}.tmp`;
   try {
-    writeFileSync(tmpFile, serialized);
+    writeDurably(tmpFile, serialized);
     renameStoreFile(tmpFile);
+    fsyncDirectory(dirname(DATA_FILE));
+    lastKnownFile = { digest, size: Buffer.byteLength(serialized) };
   } catch (error) {
+    lastKnownFile = null;
     try {
       rmSync(tmpFile, { force: true });
     } catch {
       // Best-effort cleanup; surface the original write/rename failure below.
     }
     throw error;
+  }
+  return true;
+}
+
+function fileSizeIs(size: number): boolean {
+  try {
+    return statSync(DATA_FILE).size === size;
+  } catch {
+    return false;
+  }
+}
+
+// Flush the temp file's bytes to stable storage before it is renamed over the
+// store, so a crash right after the rename cannot leave an empty or truncated
+// store file behind.
+function writeDurably(file: string, contents: string): void {
+  const fd = openSync(file, "w");
+  try {
+    const buffer = Buffer.from(contents);
+    let offset = 0;
+    while (offset < buffer.length) {
+      offset += writeSync(fd, buffer, offset, buffer.length - offset);
+    }
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Persist the rename itself. Directories cannot be opened or fsynced on Windows
+// (EISDIR/EPERM/EACCES); NTFS journals the rename, so those errors are ignored.
+function fsyncDirectory(dir: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(dir, "r");
+    fsyncSync(fd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EISDIR" && code !== "EPERM" && code !== "EACCES" && code !== "EINVAL") {
+      throw error;
+    }
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

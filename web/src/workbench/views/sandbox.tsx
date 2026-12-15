@@ -672,6 +672,10 @@ export function ExecTable({
   );
 }
 
+function isLiveExecStatus(status: SandboxExecStatus): boolean {
+  return status === "running" || status === "queued";
+}
+
 interface LogLine {
   stream: "stdout" | "stderr";
   data: string;
@@ -697,23 +701,48 @@ export function SelectedExecPanel({
   const stdoutRef = useRef<HTMLPreElement | null>(null);
   const stderrRef = useRef<HTMLPreElement | null>(null);
 
-  // Stream while exec is live
+  // Stream once per exec while it is live. The server stream does not replay
+  // output, so status changes (queued -> running) must not reconnect it; the
+  // stream ends on its `done` event, or on unmount.
+  const liveRef = useRef(isLiveExecStatus(exec.status));
   useEffect(() => {
-    if (liveExec.status !== "running" && liveExec.status !== "queued") return;
+    if (!liveRef.current) return;
+    let active = true;
     const close = streamSandboxExec(exec.id, {
       onChunk: (msg: LogLine) => {
         if (msg.stream === "stdout") setStdout((s) => s + msg.data);
         else setStderr((s) => s + msg.data);
       },
-      onStatus: (next) => setLiveExec(next),
+      onStatus: (next) => {
+        liveRef.current = isLiveExecStatus(next.status);
+        setLiveExec(next);
+      },
       onDone: (next) => {
+        liveRef.current = false;
         setLiveExec(next);
         onUpdate?.();
       },
-      onError: (e) => setStreamErr(e.message),
+      onError: (e) => {
+        if (!active || !liveRef.current) return;
+        setStreamErr(e.message);
+        // The live stream is gone; load the record once so the panel does
+        // not keep showing a running exec that may already have finished.
+        void api
+          .getSandboxExec(exec.id)
+          .then((next) => {
+            if (!active) return;
+            liveRef.current = isLiveExecStatus(next.status);
+            setLiveExec(next);
+            if (!liveRef.current) onUpdate?.();
+          })
+          .catch(() => {});
+      },
     });
-    return close;
-  }, [exec.id, liveExec.status]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      active = false;
+      close();
+    };
+  }, [exec.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-tail
   useEffect(() => {

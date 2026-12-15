@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   makeWorkerAttentionRequest,
+  makeWorkerCheckpoint,
   makeWorkerDefinition,
   makeWorkerDeployment,
   makeWorkerRun,
@@ -23,11 +24,13 @@ import type {
 import { createSystemWorkerClock } from "./adapters.js";
 import { createVirtualWorkerClock } from "./__tests__/virtual-clock.js";
 import type {
+  WorkerCheckpointWrite,
   WorkerClockPort,
   WorkerLease,
   WorkerRuntimeContext,
   WorkerRuntimeProviderRequest,
   WorkerRuntimeProviderResult,
+  WorkerRuntimeToolCall,
   WorkerRuntimeToolResult,
   WorkerSupervisorPorts,
 } from "./ports.js";
@@ -728,6 +731,8 @@ function runtimeHarness(options: RuntimeHarnessOptions = {}) {
     phase: WorkerSupervisorPhase;
     data?: JsonObject;
   }> = [];
+  const checkpointWrites: WorkerCheckpointWrite[] = [];
+  const executedCalls: WorkerRuntimeToolCall[] = [];
   const run = makeWorkerRun({
     status: "running",
     revision,
@@ -856,6 +861,7 @@ function runtimeHarness(options: RuntimeHarnessOptions = {}) {
         }
         if (options.toolError) throw options.toolError;
         toolCalls += 1;
+        executedCalls.push(input.call);
         return {
           callId: input.call.id,
           toolName: input.call.name,
@@ -954,7 +960,8 @@ function runtimeHarness(options: RuntimeHarnessOptions = {}) {
       },
     },
     checkpoints: {
-      async save() {
+      async save(write) {
+        checkpointWrites.push(write);
         if (cancelled && options.rejectCheckpointWhenCancelled) {
           throw new WorkerLifecycleError("conflict", "run revision changed by control command");
         }
@@ -995,6 +1002,8 @@ function runtimeHarness(options: RuntimeHarnessOptions = {}) {
       signal: new AbortController().signal,
     },
     events,
+    checkpointWrites,
+    executedCalls,
     get providerCalls() {
       return providerCalls;
     },
@@ -1045,3 +1054,359 @@ function providerResult(
       : {}),
   } as WorkerRuntimeProviderResult;
 }
+
+test("provider-local tool-call ids that repeat across iterations get run-unique action ids", async () => {
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxIterations: 3 },
+    provider: async (request) => {
+      if (request.phase === "plan") {
+        return providerResult({
+          toolCalls: [{ id: "ollama-0", name: "http_fetch", input: { url: "https://test" } }],
+        });
+      }
+      return providerResult({
+        content: JSON.stringify({
+          predicateId: "release-decision",
+          matched: request.userPrompt.includes('"callId":"2:0:ollama-0"'),
+          evidence: "second iteration",
+        }),
+      });
+    },
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "completed");
+  assert.equal(result.run.budgetUsage.iterations, 2);
+  assert.deepEqual(
+    harness.executedCalls.map((call) => [call.id, call.providerToolCallId]),
+    [
+      ["1:0:ollama-0", "ollama-0"],
+      ["2:0:ollama-0", "ollama-0"],
+    ],
+  );
+  for (const write of harness.checkpointWrites) {
+    assert.equal(new Set(write.completedActionIds).size, write.completedActionIds.length);
+  }
+  assert.deepEqual(harness.checkpointWrites.at(-1)?.completedActionIds, [
+    "1:0:ollama-0",
+    "2:0:ollama-0",
+  ]);
+});
+
+test("an unusable evaluation result is charged to the per-run provider budget", async () => {
+  const harness = runtimeHarness({
+    retry: { ...DEFAULT_RETRY, maxAttempts: 2 },
+    provider: async (request) =>
+      request.phase === "plan"
+        ? providerResult({ content: "candidate", costUsd: 0.1 })
+        : providerResult({ finishReason: "length", costUsd: 0.25 }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "failed");
+  assert.equal(result.run.terminalReason, "failure_limit");
+  // One plan call plus two billed-but-unusable evaluation calls.
+  assert.equal(Math.round(result.run.budgetUsage.providerCostUsd * 100) / 100, 0.6);
+});
+
+test("a matched evaluation whose cost lands exactly on the cap still completes", async () => {
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    provider: async (request) =>
+      request.phase === "plan"
+        ? providerResult({ content: "candidate", costUsd: 0.25 })
+        : providerResult({
+            content: '{"predicateId":"release-decision","matched":true,"evidence":"done"}',
+            costUsd: 0.25,
+          }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "completed");
+  assert.equal(result.run.budgetUsage.providerCostUsd, 0.5);
+});
+
+test("an unmatched evaluation at the cap still ends on the provider-cost bound", async () => {
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    provider: async (request) =>
+      request.phase === "plan"
+        ? providerResult({ content: "candidate", costUsd: 0.25 })
+        : providerResult({
+            content: '{"predicateId":"release-decision","matched":false,"evidence":"more"}',
+            costUsd: 0.25,
+          }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "budget_exhausted");
+  assert.equal(result.run.terminalReason, "provider_cost");
+});
+
+function recordingBudgetPort(reserved: number[], settled: number[]): WorkerRollingBudgetPort {
+  const permissive = createPermissiveWorkerBudgetPort();
+  return {
+    ...permissive,
+    async reserve(input) {
+      reserved.push(input.amount);
+      return await permissive.reserve(input);
+    },
+    async settle(input) {
+      settled.push(input.actualAmount);
+      return await permissive.settle(input);
+    },
+  };
+}
+
+test("an unpriced provider call fails closed even when the provider's estimate is small", async () => {
+  // A provider estimate comes from a static table and can be far below what an
+  // off-table model really costs, so the supervisor charges the full
+  // reservation instead of trusting it.
+  const settled: number[] = [];
+  const reserved: number[] = [];
+  const unpriced = { promptTokens: 200, completionTokens: 100, costUsd: 0.02, costUnknown: true };
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    rollingBudgets: recordingBudgetPort(reserved, settled),
+    provider: async () => providerResult({ content: "candidate", usage: unpriced }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.deepEqual(reserved, [0.5]);
+  assert.deepEqual(settled, [0.5]);
+  assert.equal(result.run.status, "budget_exhausted");
+  assert.equal(result.run.terminalReason, "provider_cost");
+  assert.equal(result.run.budgetUsage.providerCostUsd, 0.5);
+  const unpricedEvents = harness.events.filter(
+    (event) => event.type === "worker.provider.cost_unpriced",
+  );
+  assert.equal(unpricedEvents.length, 1);
+  assert.equal(unpricedEvents[0]?.data?.chargedCostUsd, 0.5);
+});
+
+test("an unpriced estimate above the reservation is capped at the reservation", async () => {
+  const settled: number[] = [];
+  const reserved: number[] = [];
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    rollingBudgets: recordingBudgetPort(reserved, settled),
+    provider: async () =>
+      providerResult({
+        content: "candidate",
+        usage: { promptTokens: 1_000_000, completionTokens: 1, costUsd: 5, costUnknown: true },
+      }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.deepEqual(reserved, [0.5]);
+  assert.deepEqual(settled, [0.5]);
+  assert.equal(result.run.status, "budget_exhausted");
+  assert.equal(result.run.terminalReason, "provider_cost");
+  assert.equal(result.run.budgetUsage.providerCostUsd, 0.5);
+  assert.equal(
+    harness.events.some(
+      (event) =>
+        event.type === "worker.provider.cost_unpriced" && event.data?.chargedCostUsd === 0.5,
+    ),
+    true,
+  );
+});
+
+test("an unpriced call with no usable estimate still fails closed at its full reservation", async () => {
+  const settled: number[] = [];
+  const reserved: number[] = [];
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxProviderCostUsd: 0.5 },
+    rollingBudgets: recordingBudgetPort(reserved, settled),
+    provider: async () =>
+      providerResult({
+        content: "candidate",
+        usage: { promptTokens: 1, completionTokens: 1, costUsd: 0, costUnknown: true },
+      }),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.deepEqual(reserved, [0.5]);
+  assert.deepEqual(settled, [0.5]);
+  assert.equal(result.run.status, "budget_exhausted");
+  assert.equal(result.run.terminalReason, "provider_cost");
+});
+
+test("a rolling denial caused only by outstanding reservations defers instead of ending the run", async () => {
+  const permissive = createPermissiveWorkerBudgetPort();
+  let denials = 0;
+  const harness = runtimeHarness({
+    budgets: { ...DEFAULT_BUDGETS, maxElapsedMs: 5_000 },
+    rollingBudgets: {
+      ...permissive,
+      async reserve(input) {
+        if (denials < 2) {
+          denials += 1;
+          return {
+            allowed: false,
+            code: "workspace_limit",
+            kind: input.kind,
+            requestedAmount: input.amount,
+            reservedAndSettledAmount: input.policy.workspace.maxProviderCostUsd,
+            settledAmount: 0,
+            limit: input.policy.workspace.maxProviderCostUsd,
+          } as Awaited<ReturnType<WorkerRollingBudgetPort["reserve"]>>;
+        }
+        return await permissive.reserve(input);
+      },
+    },
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "completed");
+  assert.equal(denials, 2);
+  assert.equal(result.run.budgetUsage.consecutiveFailures, 0);
+  // One contiguous deferral period journals one event, not one per retry.
+  assert.equal(harness.events.filter((event) => event.type === "worker.budget.deferred").length, 1);
+});
+
+test("deferral events are journaled per deferral period and on a scope change", async () => {
+  const permissive = createPermissiveWorkerBudgetPort();
+  // Reserve calls 1-5 (plan) are denied: workspace x3, then deployment x2.
+  // Call 6 (plan) succeeds, call 7 (evaluate) is denied again, call 8 succeeds.
+  const plan: readonly ("workspace_limit" | "deployment_limit" | null)[] = [
+    "workspace_limit",
+    "workspace_limit",
+    "workspace_limit",
+    "deployment_limit",
+    "deployment_limit",
+    null,
+    "workspace_limit",
+  ];
+  let calls = 0;
+  const harness = runtimeHarness({
+    clock: createVirtualWorkerClock(),
+    budgets: { ...DEFAULT_BUDGETS, maxElapsedMs: 600_000 },
+    rollingBudgets: {
+      ...permissive,
+      async reserve(input) {
+        const code = plan[calls];
+        calls += 1;
+        if (code) {
+          const scope =
+            code === "workspace_limit" ? input.policy.workspace : input.policy.deployment;
+          return {
+            allowed: false,
+            code,
+            kind: input.kind,
+            requestedAmount: input.amount,
+            reservedAndSettledAmount: scope.maxProviderCostUsd,
+            settledAmount: 0,
+            limit: scope.maxProviderCostUsd,
+          } as Awaited<ReturnType<WorkerRollingBudgetPort["reserve"]>>;
+        }
+        return await permissive.reserve(input);
+      },
+    },
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "completed");
+  assert.equal(calls, 8);
+  assert.deepEqual(
+    harness.events
+      .filter((event) => event.type === "worker.budget.deferred")
+      .map((event) => [event.data?.phase, event.data?.scope, event.data?.deferrals]),
+    [
+      ["plan", "workspace", 1],
+      ["plan", "deployment", 4],
+      ["evaluate", "workspace", 1],
+    ],
+  );
+});
+
+test("a transient store error outside a phase escapes for a checkpointed retry", async () => {
+  const harness = runtimeHarness();
+  let inspections = 0;
+  const ports: WorkerSupervisorPorts = {
+    ...harness.input.ports,
+    cancellation: {
+      async inspect() {
+        inspections += 1;
+        if (inspections === 3) throw new Error("store temporarily unavailable");
+        return { kind: "active" as const };
+      },
+    },
+  };
+
+  await assert.rejects(
+    runWorkerSupervisor({ ...harness.input, ports }),
+    /store temporarily unavailable/,
+  );
+  assert.equal(harness.finalizations, 0);
+});
+
+test("a deadline that fires before monotonic time catches up ends on the elapsed bound", async () => {
+  const system = createSystemWorkerClock();
+  const clock: WorkerClockPort = {
+    now: () => system.now(),
+    monotonicMs: () => 0,
+    async sleep(ms, signal) {
+      // Simulates a timer that wakes early (for example a clamped delay).
+      if (signal.aborted) throw new Error("aborted");
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  };
+  const harness = runtimeHarness({
+    clock,
+    budgets: { ...DEFAULT_BUDGETS, maxElapsedMs: 60_000 },
+    provider: async () => await new Promise<WorkerRuntimeProviderResult>(() => undefined),
+  });
+
+  const result = await runWorkerSupervisor(harness.input);
+
+  assert.equal(result.run.status, "budget_exhausted");
+  assert.equal(result.run.terminalReason, "elapsed_time");
+});
+
+test("an unrestorable checkpoint quarantines the run instead of escaping", async () => {
+  const harness = runtimeHarness();
+  const result = await runWorkerSupervisor({
+    ...harness.input,
+    context: {
+      ...harness.input.context,
+      checkpoint: makeWorkerCheckpoint({
+        workingMemory: { schemaVersion: "unknown/v0" },
+      }),
+    },
+  });
+
+  assert.equal(result.run.status, "quarantined");
+  assert.equal(result.run.terminalReason, "unsafe_replay");
+  assert.match(result.run.error ?? "", /could not be restored/);
+  assert.equal(harness.providerCalls, 0);
+  assert.equal(
+    harness.events.some((event) => event.type === "worker.checkpoint.restore_failed"),
+    true,
+  );
+});
+
+test("the system clock chains sleeps longer than the Node timer ceiling", async () => {
+  const clock = createSystemWorkerClock();
+  const controller = new AbortController();
+  let settled = false;
+  const sleeping = clock.sleep(2 ** 31 + 5_000, controller.signal).then(
+    () => {
+      settled = true;
+    },
+    () => "aborted",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(settled, false);
+  controller.abort("done");
+  assert.equal(await sleeping, "aborted");
+});

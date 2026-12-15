@@ -8,7 +8,10 @@ import {
   assertValidWorkerRun,
   assertValidWorkerTrigger,
   assertValidWorkerVersion,
+  isAdmissibleWorkerWebhookRef,
   validateWorkerRecordSet,
+  validateWorkerVersionContent,
+  validateWorkerVersionContentAdmission,
   validateWorkerPolicy,
   validateWorkerRun,
   validateWorkerTrigger,
@@ -376,4 +379,76 @@ test("assertion helpers expose path-addressable validation issues", () => {
       return true;
     },
   );
+});
+
+test("admission rejects an enabled trigger using the legacy disabled placeholder", () => {
+  const base = makeWorkerVersionContent();
+  const placeholder = (enabled: boolean) =>
+    makeWorkerVersionContent({
+      triggers: [
+        ...base.triggers,
+        {
+          id: "legacy-trigger",
+          kind: "webhook",
+          enabled,
+          adapter: "http",
+          eventType: "packetagent.legacy.agent.requested",
+          webhookRef: "legacy-agent:agent-1:disabled",
+        },
+      ],
+    });
+
+  assert.deepEqual(
+    validateWorkerVersionContentAdmission(placeholder(true)).map((entry) => entry.path),
+    [`$.triggers[${base.triggers.length}].webhookRef`],
+  );
+  // A disabled projection of a token-less legacy Agent still materializes.
+  assert.deepEqual(validateWorkerVersionContentAdmission(placeholder(false)), []);
+});
+
+test("admission rules apply to new content without breaking persisted records", () => {
+  const base = makeWorkerVersionContent();
+  const legacy = makeWorkerVersionContent({
+    triggers: [
+      ...base.triggers,
+      {
+        id: "short-hook",
+        kind: "webhook",
+        enabled: true,
+        adapter: "http",
+        eventType: "orders.created",
+        webhookRef: "hook:orders",
+      },
+    ],
+    policy: {
+      ...base.policy,
+      budgets: { ...base.policy.budgets, maxElapsedMs: 2 ** 32 },
+      retry: { ...base.policy.retry, maxBackoffMs: 2 ** 32 },
+    },
+  });
+
+  // Structural validation (used when loading persisted records) still accepts it.
+  assert.equal(validateWorkerVersionContent(legacy).ok, true);
+  assert.deepEqual(
+    validateWorkerVersionContentAdmission(legacy)
+      .map((entry) => entry.path)
+      .sort(),
+    [
+      "$.policy.budgets.maxElapsedMs",
+      "$.policy.retry.maxBackoffMs",
+      `$.triggers[${base.triggers.length}].webhookRef`,
+    ],
+  );
+  assert.equal(isAdmissibleWorkerWebhookRef("hook:orders-AbCdEfGhIjKlMnOpQrStUv"), true);
+  assert.equal(isAdmissibleWorkerWebhookRef("AbCdEfGhIjKlMnOpQrStUvWx"), true);
+  assert.equal(isAdmissibleWorkerWebhookRef(`legacy-agent:agent-1:${"a".repeat(32)}`), true);
+  assert.equal(isAdmissibleWorkerWebhookRef(`legacy-agent:agent-1:${"A".repeat(32)}`), false);
+  // The no-token placeholder is only admissible on a disabled trigger.
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:disabled"), false);
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:disabled", false), true);
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:guess"), false);
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:agent-1:guess", false), false);
+  // The reserved prefix cannot be used as an ordinary author-chosen prefix.
+  assert.equal(isAdmissibleWorkerWebhookRef("legacy-agent:AbCdEfGhIjKlMnOpQrStUvWxYz"), false);
+  assert.equal(isAdmissibleWorkerWebhookRef("hook:abc/../x"), false);
 });

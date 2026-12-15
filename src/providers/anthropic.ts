@@ -14,6 +14,7 @@ import type {
   ProviderUsage,
 } from "./types.js";
 import { parseToolInput } from "./tool-input.js";
+import { conservativePrice, lookupModelPrice } from "./pricing.js";
 
 /** Per-request options the provider forwards to the SDK client. */
 export interface AnthropicRequestOptions {
@@ -48,19 +49,40 @@ export interface AnthropicClientFactory {
  * USD per 1M tokens for uncached input and output. Cache reads are billed at
  * 10% of the input rate and cache writes at 125% (see priceUsage).
  */
+/**
+ * USD per million tokens, Anthropic first-party API rates. The 5.x entries come
+ * from Anthropic's current model table (cached 2026-11-03). Claude Haiku 5.5 is
+ * priced per prompt size: see ANTHROPIC_LONG_PROMPT_PRICING.
+ */
 export const ANTHROPIC_MODEL_PRICING: Record<string, { input: number; output: number }> = {
+  "claude-fable-5-2": { input: 8, output: 40 },
+  "claude-mythos-5-2": { input: 8, output: 40 },
   "claude-fable-5-1": { input: 10, output: 50 },
   "claude-mythos-5-1": { input: 10, output: 50 },
   "claude-fable-5": { input: 10, output: 50 },
+  "claude-opus-5-5": { input: 4, output: 20 },
   "claude-opus-5": { input: 5, output: 25 },
   "claude-opus-4-8": { input: 5, output: 25 },
   "claude-opus-4-7": { input: 5, output: 25 },
   "claude-opus-4-7[1m]": { input: 5, output: 25 },
   "claude-opus-4-6": { input: 5, output: 25 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
   "claude-sonnet-5": { input: 2, output: 10 },
   "claude-sonnet-4-6": { input: 3, output: 15 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
   "claude-haiku-4-5": { input: 1, output: 5 },
   "claude-haiku-4-5-20251001": { input: 1, output: 5 },
+};
+
+/**
+ * Models whose rate rises once the prompt (input plus cached tokens) exceeds a
+ * threshold. The higher rate applies to the whole request.
+ */
+export const ANTHROPIC_LONG_PROMPT_PRICING: Record<
+  string,
+  { thresholdTokens: number; input: number; output: number }
+> = {
+  "claude-haiku-5-5": { thresholdTokens: 100_000, input: 0.5, output: 2.5 },
 };
 
 const CACHE_READ_INPUT_MULTIPLIER = 0.1;
@@ -80,9 +102,13 @@ export interface ClaudeModelId {
   minor: number;
 }
 
-/** Parses `claude-<family>-<major>[-<minor>]...` ids; null for anything else. */
+/**
+ * Parses `claude-<family>-<major>[-<minor>]...` ids; null for anything else.
+ * The minor is one or two digits, so a snapshot date such as
+ * `claude-sonnet-4-20250514` is read as 4.0, not as minor 20250514.
+ */
 export function parseClaudeModelId(model: string): ClaudeModelId | null {
-  const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?/.exec(model);
+  const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(model);
   if (!match) return null;
   const [, family, majorRaw, minorRaw] = match;
   return {
@@ -111,6 +137,9 @@ export function supportsSamplingParameters(model: string): boolean {
     case "opus":
       return !atLeast(id, 4, 7);
     case "sonnet":
+      return !atLeast(id, 5, 0);
+    case "haiku":
+      // Claude Haiku 5.5 rejects non-default temperature/top_p/top_k with a 400.
       return !atLeast(id, 5, 0);
     default:
       return true;
@@ -337,21 +366,42 @@ function mergeUsage(
   }
 }
 
-function priceUsage(model: string, usage: Partial<UsageCounts>): ProviderUsage {
-  const pricing = ANTHROPIC_MODEL_PRICING[model];
+/**
+ * Prices by the requested model first, then the response model, normalizing
+ * snapshot suffixes. Unpriced models report costUnknown with a conservative
+ * estimate at the most expensive Anthropic input/output rates (base and
+ * long-prompt tables) instead of a free call.
+ */
+function priceUsage(
+  models: readonly (string | null | undefined)[],
+  usage: Partial<UsageCounts>,
+): ProviderUsage {
+  const basePricing = lookupModelPrice(ANTHROPIC_MODEL_PRICING, models);
   const input = usage.input_tokens ?? 0;
   const output = usage.output_tokens ?? 0;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheWrite = usage.cache_creation_input_tokens ?? 0;
-  const costUsd = pricing
-    ? (input * pricing.input +
-        cacheRead * pricing.input * CACHE_READ_INPUT_MULTIPLIER +
-        cacheWrite * pricing.input * CACHE_WRITE_INPUT_MULTIPLIER +
-        output * pricing.output) /
-      1_000_000
-    : 0;
+  const longPrompt = lookupModelPrice(ANTHROPIC_LONG_PROMPT_PRICING, models) as
+    | (typeof ANTHROPIC_LONG_PROMPT_PRICING)[string]
+    | undefined;
+  const pricing =
+    basePricing && longPrompt && input + cacheRead + cacheWrite > longPrompt.thresholdTokens
+      ? { input: longPrompt.input, output: longPrompt.output }
+      : basePricing;
+  const rate = pricing ?? conservativePrice(ANTHROPIC_MODEL_PRICING, ANTHROPIC_LONG_PROMPT_PRICING);
+  const costUsd =
+    (input * rate.input +
+      cacheRead * rate.input * CACHE_READ_INPUT_MULTIPLIER +
+      cacheWrite * rate.input * CACHE_WRITE_INPUT_MULTIPLIER +
+      output * rate.output) /
+    1_000_000;
   // input_tokens excludes cached tokens; report the full prompt size.
-  return { promptTokens: input + cacheRead + cacheWrite, completionTokens: output, costUsd };
+  return {
+    promptTokens: input + cacheRead + cacheWrite,
+    completionTokens: output,
+    costUsd,
+    ...(pricing ? {} : { costUnknown: true }),
+  };
 }
 
 function mapStopReason(reason: Anthropic.StopReason | null | undefined): ProviderFinishReason {
@@ -428,7 +478,7 @@ export class AnthropicProvider implements LLMProvider {
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: mapStopReason(response.stop_reason),
       ...(stopDetails ? { stopDetails } : {}),
-      usage: priceUsage(response.model, response.usage),
+      usage: priceUsage([opts.model, response.model], response.usage),
       model: response.model,
       providerName: "anthropic",
     };
@@ -453,7 +503,7 @@ export class AnthropicProvider implements LLMProvider {
     try {
       stream = await client.messages.stream(params, { signal: opts.signal });
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield { error: opts.signal?.aborted ? "aborted" : (error as Error).message };
       return;
     }
 
@@ -466,15 +516,23 @@ export class AnthropicProvider implements LLMProvider {
     };
     let finishReason: ProviderFinishReason | undefined;
     let stopDetails: ProviderStopDetails | undefined;
+    let responseModel: string | undefined;
+    let sawUsage = false;
+    // Input tokens arrive with message_start, so an interrupted stream still
+    // reports what the provider has already billed.
+    const partialUsage = (): { usage?: ProviderUsage } =>
+      sawUsage ? { usage: priceUsage([opts.model, responseModel], usage) } : {};
 
     try {
       for await (const event of stream) {
         if (opts.signal?.aborted) {
-          yield { error: "aborted" };
+          yield { error: "aborted", ...partialUsage() };
           return;
         }
         switch (event.type) {
           case "message_start":
+            if (event.message?.model) responseModel = event.message.model;
+            if (event.message?.usage) sawUsage = true;
             mergeUsage(usage, event.message?.usage);
             break;
           case "content_block_start": {
@@ -507,6 +565,7 @@ export class AnthropicProvider implements LLMProvider {
           case "message_delta":
             // message_delta carries cumulative output tokens; cache fields may
             // also appear here on newer API versions.
+            if (event.usage) sawUsage = true;
             mergeUsage(usage, event.usage);
             if (event.delta?.stop_reason) finishReason = mapStopReason(event.delta.stop_reason);
             stopDetails = mapStopDetails(event.delta?.stop_details) ?? stopDetails;
@@ -516,13 +575,16 @@ export class AnthropicProvider implements LLMProvider {
         }
       }
     } catch (error) {
-      yield { error: (error as Error).message };
+      yield {
+        error: opts.signal?.aborted ? "aborted" : (error as Error).message,
+        ...partialUsage(),
+      };
       return;
     }
 
     yield {
       done: true,
-      usage: priceUsage(opts.model, usage),
+      usage: priceUsage([opts.model, responseModel], usage),
       ...(finishReason ? { finishReason } : {}),
       ...(stopDetails ? { stopDetails } : {}),
     };
