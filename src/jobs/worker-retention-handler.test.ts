@@ -4,6 +4,7 @@ import { createSeedStore, type JobRecord, type PacketAgentData } from "../packet
 import type { EnqueueJobInput } from "./store.js";
 import {
   createWorkerRetentionJobHandler,
+  DEFAULT_WORKER_RETENTION_CRON,
   ensureWorkerRetentionJobs,
   WORKER_RETENTION_JOB_TYPE,
 } from "./worker-retention-handler.js";
@@ -90,6 +91,34 @@ test("retention cron bootstrap creates one explicitly scoped bounded job per wor
   assert.equal(enqueued[0].payload?.maxItems, 25);
   assert.equal(enqueued[0].payload?.maxDurationMs, 2500);
   assert.equal(enqueued[0].payload?.dryRun, true);
+});
+
+test("worker retention is scheduled by default and can be opted out", async () => {
+  const enqueue = (input: EnqueueJobInput) =>
+    retentionJob({ workspaceId: input.workspaceId, payload: input.payload, cron: input.cron });
+
+  const enqueuedByDefault: EnqueueJobInput[] = [];
+  const defaulted = await ensureWorkerRetentionJobs({
+    env: {},
+    loadStore: () => workspacesData(),
+    enqueue: (input) => {
+      enqueuedByDefault.push(input);
+      return enqueue(input);
+    },
+  });
+  assert.deepEqual(defaulted, { action: "ensured", existing: 0, enqueued: 2 });
+  assert.equal(enqueuedByDefault[0]?.cron, DEFAULT_WORKER_RETENTION_CRON);
+  assert.deepEqual(enqueuedByDefault[0]?.payload?.policy, DEFAULT_WORKER_RETENTION_POLICY);
+  assert.equal(enqueuedByDefault[0]?.payload?.dryRun, false);
+
+  for (const value of ["off", "OFF", "none", "disabled", "false", "0"]) {
+    const skipped = await ensureWorkerRetentionJobs({
+      env: { PACKETAGENT_WORKER_RETENTION_CRON: value },
+      loadStore: () => workspacesData(),
+      enqueue: () => assert.fail(`opted-out value ${value} enqueued a job`),
+    });
+    assert.deepEqual(skipped, { action: "skipped", existing: 0, enqueued: 0 });
+  }
 });
 
 function retentionJob(overrides: Partial<JobRecord> = {}): JobRecord {
