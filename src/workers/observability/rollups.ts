@@ -217,6 +217,10 @@ function buildWorkspaceRollupIndex(
   };
 }
 
+function appendAll<T>(target: T[], source: readonly T[]): void {
+  for (const item of source) target.push(item);
+}
+
 /** Records of every group for `keys`, in source-collection order. */
 function collectGroups<T>(
   groups: ReadonlyMap<string, readonly Indexed<T>[]>,
@@ -228,7 +232,9 @@ function collectGroups<T>(
     if (seen.has(key)) continue;
     seen.add(key);
     const group = groups.get(key);
-    if (group) collected.push(...group);
+    // Append element by element: spreading a very large group (a long-lived
+    // run's checkpoint history) into push() exceeds V8's argument limit.
+    if (group) appendAll(collected, group);
   }
   if (seen.size > 1) collected.sort((left, right) => left.position - right.position);
   return collected.map((entry) => entry.record);
@@ -382,7 +388,7 @@ function buildRollup(
     compareProviderCalls,
   );
   const runActivities: Indexed<ActivityRecord>[] = [];
-  for (const runId of runIds) runActivities.push(...(index.activitiesByRun.get(runId) ?? []));
+  for (const runId of runIds) appendAll(runActivities, index.activitiesByRun.get(runId) ?? []);
   if (identity.kind !== "run") {
     for (const entry of index.activitiesWithoutRun) {
       if (activityMatches(data, entry.record, identity, runIds)) runActivities.push(entry);

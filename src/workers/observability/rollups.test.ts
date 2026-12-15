@@ -536,3 +536,26 @@ test("a single-run rollup matches the run entry of the full rollup set", () => {
   assert.equal(buildWorkerRunObservabilityRollup(data, "alpha", "missing"), null);
   assert.equal(buildWorkerRunObservabilityRollup(data, "beta", "run-1"), null);
 });
+
+test("rollups handle a run with a very large checkpoint history", () => {
+  // Spreading a group this size into Array.prototype.push exceeds V8's
+  // argument limit; indexing must append element by element.
+  const data = canonicalData();
+  const template = makeWorkerCheckpoint({
+    id: "checkpoint-0",
+    workspaceId: "alpha",
+    workerRunId: "run-1",
+    workerVersionId: "version-1",
+    sequence: 1,
+    createdAt: NOW,
+  });
+  const count = 130_000;
+  for (let index = 0; index < count; index += 1) {
+    data.workerCheckpoints.push({ ...template, id: `checkpoint-${index}`, sequence: index + 1 });
+  }
+
+  const rollups = buildWorkerObservabilityRollups(data, "alpha");
+  assert.equal(rollups.runs[0]!.checkpoints.count, count);
+  const single = buildWorkerRunObservabilityRollup(data, "alpha", "run-1");
+  assert.equal(single?.checkpoints.count, count);
+});
