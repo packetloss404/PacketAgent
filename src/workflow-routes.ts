@@ -289,8 +289,7 @@ workflowRoutes.post("/plan-mode/apply", async (c) => {
     const context = await requireAuthenticatedContextAsync(c);
     await requireWorkflowPermission(context, "editWorkflow");
     const body = (await readJsonBody(c)) as
-      | { planItems?: { summary: string; status?: string }[] }
-      | undefined;
+      { planItems?: { summary: string; status?: string }[] } | undefined;
     const items = (body?.planItems ?? [])
       .map((p) => {
         const raw = String(p.status ?? "todo");

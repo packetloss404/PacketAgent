@@ -34,10 +34,7 @@ export interface LlmAuthoredAgentTemplate {
 }
 
 export type AgentTemplateFallbackReason =
-  | "provider_unavailable"
-  | "provider_error"
-  | "incomplete_output"
-  | "invalid_output";
+  "provider_unavailable" | "provider_error" | "incomplete_output" | "invalid_output";
 
 export type AgentTemplateGenerationResult =
   | {

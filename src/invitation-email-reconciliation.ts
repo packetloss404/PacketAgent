@@ -7,12 +7,7 @@ import {
 import { redactedErrorMessage } from "./security/redaction.js";
 
 export type ProviderDeliveryStatus =
-  | "delivered"
-  | "bounced"
-  | "complained"
-  | "deferred"
-  | "dropped"
-  | "failed";
+  "delivered" | "bounced" | "complained" | "deferred" | "dropped" | "failed";
 
 export interface InvitationEmailReconciliationInput {
   deliveryId: string;
@@ -37,8 +32,7 @@ export type InvitationEmailReconciliationFailure =
   | { ok: false; reason: "validation"; field: string };
 
 export type InvitationEmailReconciliationResult =
-  | InvitationEmailReconciliationSuccess
-  | InvitationEmailReconciliationFailure;
+  InvitationEmailReconciliationSuccess | InvitationEmailReconciliationFailure;
 
 const CANONICAL_STATUSES: ReadonlySet<ProviderDeliveryStatus> = new Set([
   "delivered",

@@ -10,10 +10,7 @@ export type ProviderTransport =
   | "deterministic";
 export type StructuredOutputSupport = "native" | "conditional" | "none";
 export type StructuredOutputTransport =
-  | "response_format"
-  | "output_config"
-  | "vllm_structured_outputs"
-  | "none";
+  "response_format" | "output_config" | "vllm_structured_outputs" | "none";
 export type ToolUseSupport = "native" | "conditional" | "deterministic";
 
 export interface ProviderGenerationPolicy {

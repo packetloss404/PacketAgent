@@ -369,12 +369,7 @@ async function changeVersionStatus(
 }
 
 type DeploymentTransitionMethod =
-  | "validateDeployment"
-  | "deploy"
-  | "activate"
-  | "pause"
-  | "resume"
-  | "retireDeployment";
+  "validateDeployment" | "deploy" | "activate" | "pause" | "resume" | "retireDeployment";
 
 async function transitionDeployment(
   c: Context,

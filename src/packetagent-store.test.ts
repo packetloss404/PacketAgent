@@ -426,8 +426,7 @@ test("sqlite recordActivity writes activities to the dedicated table only", () =
       const dedicated = db
         .prepare("select workspace_id, type, payload from activities where id = ?")
         .get("activity_dual_write") as
-        | { workspace_id: string; type: string; payload: string }
-        | undefined;
+        { workspace_id: string; type: string; payload: string } | undefined;
       const payload = JSON.parse(dedicated?.payload ?? "{}") as { data?: Record<string, unknown> };
 
       assert.equal(appRecord.count, 0);

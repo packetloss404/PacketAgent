@@ -92,8 +92,7 @@ test("LLM AgentTemplate authoring uses structured output and semantically constr
   assert.equal(result.template.playbook[0].id, "llm_step_1");
   assert.equal(captured?.structuredOutput?.name, "packetagent_agent_template");
   const properties = captured?.structuredOutput?.schema.properties as
-    | Record<string, Record<string, unknown>>
-    | undefined;
+    Record<string, Record<string, unknown>> | undefined;
   assert.deepEqual((properties?.tools?.items as { enum?: string[] } | undefined)?.enum, [
     "http_fetch",
     "email_send",

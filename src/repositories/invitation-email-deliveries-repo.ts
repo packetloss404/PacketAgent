@@ -205,8 +205,7 @@ export function sqliteInvitationEmailDeliveriesRepository(
       const db = openSqliteDatabase(dbPath);
       try {
         const row = db.prepare("select * from invitation_email_deliveries where id = ?").get(id) as
-          | InvitationEmailDeliveryRow
-          | undefined;
+          InvitationEmailDeliveryRow | undefined;
         return row ? rowToRecord(row) : null;
       } finally {
         db.close();

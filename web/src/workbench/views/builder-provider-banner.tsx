@@ -3,9 +3,7 @@ import { api } from "@/lib/api";
 import type { BuilderProviderStatusPayload } from "@/lib/types";
 
 type LoadState =
-  | { kind: "loading" }
-  | { kind: "ready"; status: BuilderProviderStatusPayload }
-  | { kind: "error" };
+  { kind: "loading" } | { kind: "ready"; status: BuilderProviderStatusPayload } | { kind: "error" };
 
 /**
  * Renders a friendly warning banner above the builder composer when no AI

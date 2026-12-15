@@ -38,13 +38,7 @@ export interface ChatMessage {
 }
 
 export type Mode =
-  | "empty"
-  | "agent"
-  | "drafting"
-  | "drafted"
-  | "applying"
-  | "applied"
-  | "iterating";
+  "empty" | "agent" | "drafting" | "drafted" | "applying" | "applied" | "iterating";
 export type BuilderKind = "app" | "agent";
 
 export interface BuilderState {

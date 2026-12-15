@@ -7,11 +7,7 @@ import {
 export type AppPublishVisibility = "private" | "public";
 export type AppPublishBundleKind = "app" | "agent" | "app_agent";
 export type AppPublishArtifactKind =
-  | "source"
-  | "build_output"
-  | "generated_bundle"
-  | "manifest"
-  | "config";
+  "source" | "build_output" | "generated_bundle" | "manifest" | "config";
 export type AppPublishCheckKind = "health" | "smoke";
 
 export interface AppPublishReadinessInput extends AppPublishIntegrationsInput {

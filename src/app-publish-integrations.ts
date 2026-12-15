@@ -1,11 +1,5 @@
 export type AppPublishIntegrationCategory =
-  | "provider_keys"
-  | "webhook"
-  | "email"
-  | "payment"
-  | "database"
-  | "browser"
-  | "github";
+  "provider_keys" | "webhook" | "email" | "payment" | "database" | "browser" | "github";
 
 export type AppPublishIntegrationStatus = "not_required" | "ready" | "warning" | "blocked";
 export type AppPublishIntegrationReadinessStatus = "ready" | "warnings" | "blocked";

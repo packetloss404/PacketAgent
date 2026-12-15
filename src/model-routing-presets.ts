@@ -10,10 +10,7 @@ import {
 export type ModelRoutingPresetId = "fast" | "smart" | "cheap" | "local";
 export type ModelRoutingProviderKind = ProviderKind | "stub";
 export type ModelRoutingChoiceSource =
-  | "workspace_provider"
-  | "workspace_vault"
-  | "env_hint"
-  | "fallback";
+  "workspace_provider" | "workspace_vault" | "env_hint" | "fallback";
 
 export interface ModelRoutingChoice {
   provider: ModelRoutingProviderKind;

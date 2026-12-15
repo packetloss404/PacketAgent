@@ -1,9 +1,5 @@
 export type AppDraftTemplateId =
-  | "crm"
-  | "booking"
-  | "internal_dashboard"
-  | "task_tracker"
-  | "customer_portal";
+  "crm" | "booking" | "internal_dashboard" | "task_tracker" | "customer_portal";
 
 export type RouteAccess = "public" | "private" | "admin";
 
@@ -114,13 +110,7 @@ export type AuthDraft = {
 };
 
 export type GeneratedAppSourceFileKind =
-  | "manifest"
-  | "config"
-  | "source"
-  | "route-data"
-  | "api"
-  | "seed-data"
-  | "documentation";
+  "manifest" | "config" | "source" | "route-data" | "api" | "seed-data" | "documentation";
 
 export type GeneratedAppSourceFile = {
   path: string;

@@ -14,14 +14,7 @@ import {
 } from "./types.js";
 
 type WorkerCapabilityResourceKind =
-  | "network"
-  | "workspace"
-  | "browser"
-  | "github"
-  | "slack"
-  | "email"
-  | "database"
-  | "execution";
+  "network" | "workspace" | "browser" | "github" | "slack" | "email" | "database" | "execution";
 
 interface WorkerToolCapabilitySchema {
   readonly verbs: Readonly<Record<string, WorkerCapabilityEffect>>;

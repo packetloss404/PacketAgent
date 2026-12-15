@@ -1,20 +1,11 @@
 import { createHash } from "node:crypto";
 
 export type AppPreviewSnapshotBuildStatus =
-  | "not_run"
-  | "queued"
-  | "running"
-  | "passed"
-  | "failed"
-  | "canceled";
+  "not_run" | "queued" | "running" | "passed" | "failed" | "canceled";
 export type AppPreviewSnapshotSmokeStatus = "not_run" | "pending" | "pass" | "warn" | "fail";
 export type AppPreviewSnapshotSource = "builder" | "checkpoint" | "preview" | "smoke" | "publish";
 export type AppPreviewSnapshotComparisonRelation =
-  | "new"
-  | "unchanged"
-  | "advanced"
-  | "regressed"
-  | "diverged";
+  "new" | "unchanged" | "advanced" | "regressed" | "diverged";
 export type AppPreviewSnapshotPublishHandoffStatus = "ready" | "blocked";
 export type AppPreviewSnapshotRollbackStatus = "pending" | "succeeded" | "failed" | "noop";
 

@@ -1,11 +1,7 @@
 export const WORKER_CREDENTIAL_SCHEMA_VERSION = "packetagent.worker-credential/v1" as const;
 
 export type WorkerCredentialKind =
-  | "api_key"
-  | "bearer_token"
-  | "webhook_url"
-  | "smtp_config"
-  | "opaque";
+  "api_key" | "bearer_token" | "webhook_url" | "smtp_config" | "opaque";
 
 export interface WorkerCredentialRecord {
   readonly schemaVersion: typeof WORKER_CREDENTIAL_SCHEMA_VERSION;

@@ -36,8 +36,7 @@ export interface WorkerActivationReferenceRetention {
 }
 
 export type WorkerActivationPayloadRetention =
-  | WorkerActivationInlineRetention
-  | WorkerActivationReferenceRetention;
+  WorkerActivationInlineRetention | WorkerActivationReferenceRetention;
 
 export interface WorkerActivationEnvelope {
   readonly schemaVersion: typeof WORKER_ACTIVATION_SCHEMA_VERSION;

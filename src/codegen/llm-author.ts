@@ -118,10 +118,7 @@ export interface AuthorAndValidateAppResult extends AuthorAppResult {
   validation: ValidationResult;
   repairAttempts: number;
   stoppedReason?:
-    | "max-attempts"
-    | "repeated-errors"
-    | "repair-author-failed"
-    | "validation-blocked";
+    "max-attempts" | "repeated-errors" | "repair-author-failed" | "validation-blocked";
 }
 
 // =============================================================================

@@ -46,10 +46,7 @@ export interface DurableActivationProductRecord {
 }
 
 export type DurableActivationProductRecordList =
-  | DurableActivationProductRecord
-  | DurableActivationProductRecord[]
-  | null
-  | undefined;
+  DurableActivationProductRecord | DurableActivationProductRecord[] | null | undefined;
 
 export interface DurableActivationProductRecords {
   now: string;

@@ -300,8 +300,7 @@ test("sqlite stores null user_id for system actors", () => {
     const db = new DatabaseSync(dbPath);
     try {
       const row = db.prepare("select user_id from activities where id = ?").get("system") as
-        | { user_id: string | null }
-        | undefined;
+        { user_id: string | null } | undefined;
       assert.equal(row?.user_id, null);
     } finally {
       db.close();

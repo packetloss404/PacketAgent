@@ -27,11 +27,7 @@ export interface WorkerControlRunBinding {
 }
 
 export type WorkerAttentionRequestStatus =
-  | "open"
-  | "approved"
-  | "rejected"
-  | "expired"
-  | "cancelled";
+  "open" | "approved" | "rejected" | "expired" | "cancelled";
 
 export interface WorkerAttentionRequest extends WorkerControlRunBinding {
   readonly schemaVersion: typeof WORKER_ATTENTION_REQUEST_SCHEMA_VERSION;
@@ -125,12 +121,7 @@ export interface WorkerControlCommand {
 }
 
 export type WorkerNotificationDeliveryStatus =
-  | "queued"
-  | "sending"
-  | "delivered"
-  | "failed"
-  | "dead_letter"
-  | "expired";
+  "queued" | "sending" | "delivered" | "failed" | "dead_letter" | "expired";
 
 export type WorkerNotificationEvent = "attention" | "progress" | "terminal";
 
@@ -210,8 +201,7 @@ export interface WorkerNotificationOutboxItem extends WorkerControlRunBinding {
 }
 
 export type WorkerNotificationDeliveryReference =
-  | LegacyWorkerNotificationDeliveryReference
-  | WorkerNotificationOutboxItem;
+  LegacyWorkerNotificationDeliveryReference | WorkerNotificationOutboxItem;
 
 export function assertValidWorkerAttentionRequest(record: WorkerAttentionRequest): void {
   assertRunBinding(record, "Worker attention request");

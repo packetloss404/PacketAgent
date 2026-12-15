@@ -9,12 +9,7 @@
 export type SandboxDriver = "docker" | "native";
 
 export type SandboxExecStatus =
-  | "queued"
-  | "running"
-  | "success"
-  | "failed"
-  | "timeout"
-  | "canceled";
+  "queued" | "running" | "success" | "failed" | "timeout" | "canceled";
 
 export interface SandboxEgressRequest {
   id: string;

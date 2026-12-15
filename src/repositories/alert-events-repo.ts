@@ -348,8 +348,7 @@ export function sqliteAlertEventsRepository(
       const db = openSqliteDatabase(dbPath);
       try {
         const existing = db.prepare("select * from alert_events where id = ?").get(alertId) as
-          | AlertEventRow
-          | undefined;
+          AlertEventRow | undefined;
         if (!existing) return null;
 
         const previousAttempts =
@@ -387,8 +386,7 @@ export function sqliteAlertEventsRepository(
         );
 
         const updated = db.prepare("select * from alert_events where id = ?").get(alertId) as
-          | AlertEventRow
-          | undefined;
+          AlertEventRow | undefined;
         return updated ? rowToRecord(updated) : null;
       } finally {
         db.close();
@@ -409,8 +407,7 @@ export function sqliteAlertEventsRepository(
       const db = openSqliteDatabase(dbPath);
       try {
         const row = db.prepare("select count(*) as count from alert_events").get() as
-          | { count: number }
-          | undefined;
+          { count: number } | undefined;
         return row?.count ?? 0;
       } finally {
         db.close();

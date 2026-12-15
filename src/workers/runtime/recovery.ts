@@ -169,8 +169,7 @@ function recoverySafetyIssue(data: PacketAgentData, run: WorkerRun): string | nu
       const memory = checkpoint.workingMemory as Record<string, unknown>;
       const pendingTools = Array.isArray(memory.pendingTools) ? memory.pendingTools : [];
       const pending = pendingTools[checkpoint.cursor.actionIndex] as
-        | Record<string, unknown>
-        | undefined;
+        Record<string, unknown> | undefined;
       if (
         checkpoint.cursor.phase !== "act" ||
         checkpoint.cursor.iteration !== prepared[0].iteration ||

@@ -17,10 +17,7 @@ import {
 } from "./validation.js";
 
 export type WorkerLifecycleRecord =
-  | "WorkerDefinition"
-  | "WorkerVersion"
-  | "WorkerDeployment"
-  | "WorkerRun";
+  "WorkerDefinition" | "WorkerVersion" | "WorkerDeployment" | "WorkerRun";
 
 export class WorkerTransitionError extends Error {
   readonly recordType: WorkerLifecycleRecord;

@@ -717,8 +717,7 @@ async function runInvitationDeliveryModeScenario(modules: RuntimeModules, label:
       (entry: { invitationId: string }) => entry.invitationId === createdBody.invitation.id,
     );
   const delivery = deliveries[0] as
-    | { status: string; provider: string; mode: string; sentAt?: string; error?: string }
-    | undefined;
+    { status: string; provider: string; mode: string; sentAt?: string; error?: string } | undefined;
 
   return {
     createStatus: created.status,

@@ -378,8 +378,7 @@ export function sqliteJobsRepository(deps: JobsRepositoryDeps = {}): JobsReposit
       const db = openSqliteDatabase(dbPath);
       try {
         const row = db.prepare("select count(*) as count from jobs").get() as
-          | { count: number }
-          | undefined;
+          { count: number } | undefined;
         return row?.count ?? 0;
       } finally {
         db.close();
@@ -440,8 +439,7 @@ export function sqliteJobsRepository(deps: JobsRepositoryDeps = {}): JobsReposit
              where id = ?`,
           ).run(nextAttempts, ts, ts, candidate.id);
           const updated = db.prepare("select * from jobs where id = ?").get(candidate.id) as
-            | JobRow
-            | undefined;
+            JobRow | undefined;
           db.exec("commit");
           clearStoreCacheState();
           return updated ? rowToRecord(updated) : null;

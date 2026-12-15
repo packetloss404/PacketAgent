@@ -29,13 +29,7 @@ export type BuilderBetaTimelineStatus = "ready" | "attention" | "blocked";
 export type BuilderBetaPromptRole = "system" | "user" | "assistant" | "tool";
 export type BuilderBetaGenerationChangeType = "create" | "update" | "delete" | "rename";
 export type BuilderBetaFailureSource =
-  | "prompt"
-  | "generation"
-  | "preview"
-  | "build"
-  | "smoke"
-  | "publish"
-  | "integration";
+  "prompt" | "generation" | "preview" | "build" | "smoke" | "publish" | "integration";
 export type BuilderBetaNextActionStatus = "pending" | "completed" | "skipped";
 
 export interface BuilderBetaTimelineInput {
@@ -652,12 +646,7 @@ function previewSummary(status: BuilderBetaTimelineEntryStatus): string {
 
 function normalizeStatus(
   status:
-    | BuilderBetaTimelineEntryStatus
-    | "ready"
-    | "stale"
-    | "refreshing"
-    | "partial"
-    | "canceled",
+    BuilderBetaTimelineEntryStatus | "ready" | "stale" | "refreshing" | "partial" | "canceled",
 ): BuilderBetaTimelineEntryStatus {
   if (status === "ready") return "passed";
   if (status === "stale" || status === "partial") return "warning";

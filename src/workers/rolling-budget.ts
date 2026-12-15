@@ -26,10 +26,7 @@ export interface WorkerRollingBudgetServiceDependencies {
 
 export class WorkerBudgetReservationError extends Error {
   readonly code:
-    | "invalid_reservation"
-    | "stale_fence"
-    | "reservation_conflict"
-    | "reservation_not_found";
+    "invalid_reservation" | "stale_fence" | "reservation_conflict" | "reservation_not_found";
 
   constructor(code: WorkerBudgetReservationError["code"], message: string) {
     super(message);

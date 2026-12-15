@@ -13,18 +13,10 @@ export type IntegrationMarketplaceCardId =
   | "database";
 
 export type IntegrationMarketplaceCategory =
-  | "model_provider"
-  | "notification"
-  | "webhook"
-  | "automation"
-  | "payments"
-  | "data";
+  "model_provider" | "notification" | "webhook" | "automation" | "payments" | "data";
 
 export type IntegrationMarketplaceReadinessStatus =
-  | "ready"
-  | "needs_config"
-  | "available"
-  | "blocked";
+  "ready" | "needs_config" | "available" | "blocked";
 export type IntegrationMarketplaceFieldKind = "string" | "secret" | "url" | "boolean" | "select";
 export type IntegrationMarketplaceTestMethod = "GET" | "POST";
 

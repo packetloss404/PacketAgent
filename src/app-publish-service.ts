@@ -7,11 +7,7 @@ export type AppPublishCheckStatus = "pending" | "running" | "pass" | "fail";
 export type AppPublishCommandPhase = "not_run" | "queued" | "running" | "passed" | "failed";
 export type AppPublishVisibility = "private" | "public";
 export type AppPublishArtifactValidationKind =
-  | "source"
-  | "build_output"
-  | "generated_bundle"
-  | "manifest"
-  | "config";
+  "source" | "build_output" | "generated_bundle" | "manifest" | "config";
 
 export interface AppPublishFailure {
   stage: AppPublishValidationStage;
@@ -45,12 +41,7 @@ export interface PublishArtifactObservation {
   present?: boolean;
   bytes?: number;
   source?:
-    | "build"
-    | "preview_snapshot"
-    | "generated_draft"
-    | "publish_manifest"
-    | "operator"
-    | "disk";
+    "build" | "preview_snapshot" | "generated_draft" | "publish_manifest" | "operator" | "disk";
   description?: string;
 }
 

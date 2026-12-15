@@ -3,10 +3,7 @@ import type { JsonValue } from "./types.js";
 export const WORKER_EFFECT_RECEIPT_SCHEMA_VERSION = "packetagent.worker-effect-receipt/v1" as const;
 
 export type WorkerToolEffectClassification =
-  | "read_only"
-  | "idempotent_mutation"
-  | "reconcilable_mutation"
-  | "non_replayable_mutation";
+  "read_only" | "idempotent_mutation" | "reconcilable_mutation" | "non_replayable_mutation";
 
 export type WorkerEffectReceiptStatus = "prepared" | "completed";
 
@@ -35,8 +32,7 @@ export interface WorkerEffectRetentionTombstone {
 }
 
 export type WorkerEffectResultReference =
-  | WorkerEffectRetainedResultReference
-  | WorkerEffectRetentionTombstone;
+  WorkerEffectRetainedResultReference | WorkerEffectRetentionTombstone;
 
 export interface WorkerEffectReceipt {
   readonly schemaVersion: typeof WORKER_EFFECT_RECEIPT_SCHEMA_VERSION;

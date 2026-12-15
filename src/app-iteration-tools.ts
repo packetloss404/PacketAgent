@@ -1,16 +1,8 @@
 export type AppIterationToolCategory =
-  | "openai_provider"
-  | "webhook_email"
-  | "github"
-  | "stripe_payment"
-  | "browser_scrape"
-  | "database";
+  "openai_provider" | "webhook_email" | "github" | "stripe_payment" | "browser_scrape" | "database";
 
 export type AppIterationToolRequestKind =
-  | "provider"
-  | "connector"
-  | "runtime_tool"
-  | "infrastructure";
+  "provider" | "connector" | "runtime_tool" | "infrastructure";
 export type AppIterationToolReadinessStatus = "not_requested" | "ready" | "needs_setup" | "blocked";
 
 export interface GeneratedAppDraftToolContext {

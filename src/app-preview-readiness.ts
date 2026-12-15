@@ -1,12 +1,7 @@
 export type PreviewVisibility = "public" | "private";
 export type PreviewDevice = "desktop" | "mobile";
 export type PreviewBuildPhase =
-  | "not-started"
-  | "queued"
-  | "running"
-  | "passed"
-  | "failed"
-  | "canceled";
+  "not-started" | "queued" | "running" | "passed" | "failed" | "canceled";
 export type PreviewBuildTone = "neutral" | "working" | "success" | "danger";
 export type SmokeCheckKind = "page" | "api" | "crud";
 export type SmokeCheckRunMode = "browser" | "http";
