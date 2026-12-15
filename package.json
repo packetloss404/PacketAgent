@@ -3,13 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "license": "MIT",
-  "homepage": "https://packetloss404.github.io/packetagent/",
+  "homepage": "https://github.com/packetloss404/PacketAgent#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/packetloss404/packetagent.git"
+    "url": "git+https://github.com/packetloss404/PacketAgent.git"
   },
   "bugs": {
-    "url": "https://github.com/packetloss404/packetagent/issues"
+    "url": "https://github.com/packetloss404/PacketAgent/issues"
   },
   "type": "module",
   "engines": {
