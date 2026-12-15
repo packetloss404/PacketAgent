@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { I } from "../icons";
 import { Topbar } from "../Shell";
@@ -175,29 +175,41 @@ export function AgentImportDialog({
   onClose: () => void;
 }) {
   const needsAcknowledgement = preview?.publisher.acknowledgementRequired === true;
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+
+  // Native modal <dialog>: the browser traps focus and makes the page inert.
+  // Focus starts on Close and returns to whatever opened the dialog.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (dialog && !dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    }
+    closeRef.current?.focus();
+    return () => {
+      if (dialog?.open && typeof dialog.close === "function") dialog.close();
+      if (previous?.isConnected) previous.focus();
+    };
+  }, []);
+
   return (
-    <div
-      role="presentation"
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 80,
-        background: "rgba(4, 8, 12, 0.78)",
-        display: "grid",
-        placeItems: "center",
-        padding: 24,
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="agent-import-title"
+      className="card agent-import-dialog"
+      onCancel={(event) => {
+        // Escape: keep React state in charge; ignored while an import runs.
+        event.preventDefault();
+        onClose();
       }}
       onMouseDown={(event) => {
+        // A press on the dialog box itself (outside the content) is a backdrop click.
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="agent-import-title"
-        className="card"
-        style={{ width: "min(620px, 100%)", padding: 20 }}
-      >
+      <section>
         <div className="kicker">SIGNED AGENT–WORKER BUNDLE</div>
         <h2 id="agent-import-title" className="h2" style={{ marginTop: 5 }}>
           {preview ? `Import ${preview.agent.name}` : "Agent import failed"}
@@ -289,7 +301,13 @@ export function AgentImportDialog({
           </>
         )}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
-          <button type="button" className="btn btn-sm" onClick={onClose} disabled={busy}>
+          <button
+            ref={closeRef}
+            type="button"
+            className="btn btn-sm"
+            onClick={onClose}
+            disabled={busy}
+          >
             Close
           </button>
           {preview && (
@@ -309,7 +327,7 @@ export function AgentImportDialog({
           )}
         </div>
       </section>
-    </div>
+    </dialog>
   );
 }
 
@@ -412,7 +430,15 @@ function ProjectsCatalog({ onOpenAgent }: { onOpenAgent: (a: AgentRecord) => voi
 
   return (
     <div style={{ padding: "26px 28px" }}>
-      <div style={{ display: "flex", alignItems: "baseline", marginBottom: 16 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "baseline",
+          flexWrap: "wrap",
+          gap: 12,
+          marginBottom: 16,
+        }}
+      >
         <div>
           <div className="kicker">PROJECTS · {appList.length + agentList.length} TOTAL</div>
           <h1 className="h1" style={{ fontSize: 28, marginTop: 4 }}>
@@ -428,7 +454,8 @@ function ProjectsCatalog({ onOpenAgent }: { onOpenAgent: (a: AgentRecord) => voi
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search projects…"
-            style={{ width: 240 }}
+            aria-label="Search projects"
+            style={{ width: 240, maxWidth: "100%" }}
           />
           <button type="button" className="btn btn-sm" onClick={refresh}>
             <I.refresh size={12} /> Refresh
@@ -468,7 +495,13 @@ function ProjectsCatalog({ onOpenAgent }: { onOpenAgent: (a: AgentRecord) => voi
       {filteredApps.length > 0 && (
         <>
           <SectionHeading label="Generated apps" count={filteredApps.length} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 12 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 420px), 1fr))",
+              gap: 12,
+            }}
+          >
             {filteredApps.map((app) => (
               <GeneratedAppCard
                 key={app.id}
@@ -485,7 +518,13 @@ function ProjectsCatalog({ onOpenAgent }: { onOpenAgent: (a: AgentRecord) => voi
       {filteredAgents.length > 0 && (
         <>
           <SectionHeading label="Agents" count={filteredAgents.length} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 12 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 420px), 1fr))",
+              gap: 12,
+            }}
+          >
             {filteredAgents.map((a) => {
               const stats = runs7dByAgent[a.id] ?? { total: 0, success: 0 };
               const successRate = stats.total > 0 ? stats.success / stats.total : 0;
@@ -655,7 +694,13 @@ function AgentTemplates({ onCreated }: { onCreated: (a: AgentRecord) => void }) 
         </div>
       )}
       <MutationError error={createFromTemplate.error} />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))",
+          gap: 12,
+        }}
+      >
         {(templates.data ?? []).map((t) => {
           const creating = creatingTemplateId === t.id;
           return (

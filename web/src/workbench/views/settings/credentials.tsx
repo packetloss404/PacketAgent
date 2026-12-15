@@ -1,8 +1,10 @@
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { MutationError } from "@/components/MutationError";
 import { api } from "@/lib/api";
 import { canManageWorkspaceRole } from "@/lib/roles";
 import { type ApiKeyProviderName } from "@/lib/types";
 import { useState } from "react";
+import { revokeApiKeyCopy } from "../../confirm-copy";
 import { useMutation } from "../../useMutation";
 import { useWorkbench } from "../../workbench-state";
 
@@ -43,6 +45,10 @@ export function KeysTab({
     inlineError: true,
   });
   const saving = storeKey.pending;
+  const [revokeTarget, setRevokeTarget] = useState<(typeof list)[number] | null>(null);
+  const revokeCopy = revokeTarget
+    ? revokeApiKeyCopy(revokeTarget.label, revokeTarget.provider)
+    : null;
 
   const saveKey = () => {
     if (!canManageWorkspace || !label.trim() || !value) return;
@@ -130,7 +136,7 @@ export function KeysTab({
         </form>
       )}
       {loading && <div className="muted">Loading…</div>}
-      <div className="card" style={{ overflow: "hidden" }}>
+      <div className="card" style={{ overflowX: "auto" }}>
         <MutationError error={revokeKey.error} />
         <table className="tbl">
           <thead>
@@ -166,7 +172,8 @@ export function KeysTab({
                       className="btn btn-sm"
                       style={{ padding: "3px 8px", color: "var(--danger)" }}
                       disabled={revokeKey.pending}
-                      onClick={() => void revokeKey.run(k.id)}
+                      aria-label={`Revoke API key ${k.label}`}
+                      onClick={() => setRevokeTarget(k)}
                     >
                       {revokeKey.activeInput === k.id ? "Revoking…" : "Revoke"}
                     </button>
@@ -188,6 +195,18 @@ export function KeysTab({
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        title={revokeCopy?.title ?? ""}
+        description={revokeCopy?.description}
+        confirmLabel={revokeCopy?.confirmLabel}
+        busy={revokeKey.pending}
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={() => {
+          if (!revokeTarget) return;
+          void revokeKey.run(revokeTarget.id).finally(() => setRevokeTarget(null));
+        }}
+      />
     </div>
   );
 }

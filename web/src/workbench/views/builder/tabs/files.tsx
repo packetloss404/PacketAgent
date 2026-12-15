@@ -124,7 +124,8 @@ export function FilesTab({
     }
     return candidates;
   }, [iteration, reviewFilter]);
-  const [selected, setSelected] = useState<number>(0);
+  // Selection is keyed by path so a refreshed or re-filtered list keeps the same file.
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
   if (progress.length > 0) {
     return <FileGenerationProgress progress={progress} />;
   }
@@ -201,8 +202,7 @@ export function FilesTab({
       </div>
     );
   }
-  const selectedIndex = Math.min(selected, Math.max(0, files.length - 1));
-  const current = files[selectedIndex];
+  const current = files.find((file) => file.path === selectedPath) ?? files[0];
   const reviewCounts = iteration?.fileReview
     ? {
         all: iteration.fileReview.length,
@@ -239,7 +239,7 @@ export function FilesTab({
                 aria-pressed={reviewFilter === filter}
                 onClick={() => {
                   setReviewFilter(filter);
-                  setSelected(0);
+                  setSelectedPath(null);
                 }}
               >
                 {filter} · {reviewCounts[filter]}
@@ -253,17 +253,23 @@ export function FilesTab({
           </div>
         )}
         {files.map((f, i) => (
-          <div
-            key={i}
-            onClick={() => setSelected(i)}
+          <button
+            type="button"
+            key={f.path}
+            onClick={() => setSelectedPath(f.path)}
+            aria-pressed={current?.path === f.path}
             style={{
               padding: "9px 14px",
+              width: "100%",
+              border: 0,
               borderBottom: i === files.length - 1 ? "none" : "1px solid var(--line)",
               display: "flex",
               alignItems: "center",
               gap: 8,
               cursor: "pointer",
-              background: selectedIndex === i ? "var(--bg-elev)" : "transparent",
+              textAlign: "left",
+              color: "inherit",
+              background: current?.path === f.path ? "var(--bg-elev)" : "transparent",
             }}
           >
             <span
@@ -304,7 +310,7 @@ export function FilesTab({
             >
               {f.path}
             </span>
-          </div>
+          </button>
         ))}
       </div>
       {current ? (

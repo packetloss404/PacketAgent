@@ -5,6 +5,7 @@ import type { WorkerOperationsHealth, WorkerRunStatus, WorkerRunSummary } from "
 import { Topbar } from "../Shell";
 import { useApiData } from "../useApiData";
 import { workerRunListAccessibleState } from "../worker-operations-state";
+import { workerRunsBlockingError, workerRunsEmptyKind } from "../worker-runs-empty";
 import { AsyncStateBoundary } from "@/components/AsyncStateBoundary";
 import { formatMoney, formatRelativeTime, formatStatusLabel } from "@/lib/format";
 
@@ -68,10 +69,22 @@ export function WorkerRunsView() {
       ].some((value) => value.toLowerCase().includes(needle)),
     );
   }, [loadedRuns, search]);
+  // A failed background refresh keeps the loaded list and shows a warning;
+  // only an error with nothing loaded yet replaces the table.
+  const listErrors = workerRunsBlockingError({
+    hasRuns: firstPage.data !== null,
+    listError: firstPage.error,
+    healthError: health.error,
+  });
   const accessibleState = workerRunListAccessibleState({
     loading: firstPage.loading,
-    error: firstPage.error ?? health.error,
+    error: listErrors.blocking,
     visibleRuns: visibleRuns.length,
+  });
+  const emptyKind = workerRunsEmptyKind({
+    status,
+    search,
+    totalRuns: health.data?.totals.runs,
   });
 
   // Bumped whenever the list is reset so an in-flight "load more" for the old
@@ -182,7 +195,7 @@ export function WorkerRunsView() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Search run, Worker, deployment…"
-              style={{ width: 290 }}
+              style={{ width: 290, maxWidth: "100%" }}
             />
           </label>
           <button type="button" className="btn btn-sm" onClick={refresh}>
@@ -198,89 +211,102 @@ export function WorkerRunsView() {
           />
         )}
 
-        <div className="card" style={{ overflowX: "auto" }}>
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>State</th>
-                <th>Worker</th>
-                <th>Deployment</th>
-                <th>Budget</th>
-                <th>Checkpoint</th>
-                <th>Attention</th>
-                <th>Updated</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleRuns.map((run) => (
-                <tr key={run.id}>
-                  <td>
-                    <WorkerStatusPill status={run.status} />
-                  </td>
-                  <td style={{ minWidth: 210 }}>
-                    <div style={{ color: "var(--silver-50)" }}>{run.definition.name}</div>
-                    <div className="mono muted" style={{ fontSize: 10.5 }}>
-                      {run.id}
-                    </div>
-                  </td>
-                  <td style={{ minWidth: 150 }}>
-                    <div className="mono">v{run.version.version}</div>
-                    <div className="mono muted" style={{ fontSize: 10.5 }}>
-                      {run.deployment.id}
-                    </div>
-                  </td>
-                  <td style={{ minWidth: 145 }}>
-                    <BudgetCompact run={run} />
-                  </td>
-                  <td>
-                    {run.latestCheckpoint ? (
-                      <>
-                        <div>{run.latestCheckpoint.cursor.phase}</div>
-                        <div className="mono muted" style={{ fontSize: 10.5 }}>
-                          iter {run.latestCheckpoint.cursor.iteration} · seq{" "}
-                          {run.latestCheckpoint.sequence}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="muted">none</span>
-                    )}
-                  </td>
-                  <td>
-                    {run.attention.open > 0 ? (
-                      <span className="pill warn">
-                        <span className="dot" />
-                        {run.attention.open} open
-                      </span>
-                    ) : (
-                      <span className="muted">clear</span>
-                    )}
-                  </td>
-                  <td className="mono">{formatRelativeTime(run.updatedAt)}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      aria-label={`View Worker run ${run.id}`}
-                      onClick={() => navigate(`/runs/worker/${encodeURIComponent(run.id)}`)}
-                    >
-                      Inspect
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {accessibleState.kind === "empty" && (
+        {listErrors.stale && (
+          <div className="async-state async-state--error" role="alert">
+            <span>Showing the last loaded Workers; refresh failed: {listErrors.stale}</span>
+            <button type="button" className="btn btn-sm" onClick={refresh}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {accessibleState.kind === "empty" && emptyKind === "first-run" ? (
+          <WorkerFirstRun onStart={() => navigate("/builder")} />
+        ) : (
+          <div className="card" style={{ overflowX: "auto" }}>
+            <table className="tbl">
+              <thead>
                 <tr>
-                  <td colSpan={8} className="muted" style={{ padding: 22, textAlign: "center" }}>
-                    <AsyncStateBoundary state={accessibleState} inline />
-                  </td>
+                  <th>State</th>
+                  <th>Worker</th>
+                  <th>Deployment</th>
+                  <th>Budget</th>
+                  <th>Checkpoint</th>
+                  <th>Attention</th>
+                  <th>Updated</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {visibleRuns.map((run) => (
+                  <tr key={run.id}>
+                    <td>
+                      <WorkerStatusPill status={run.status} />
+                    </td>
+                    <td style={{ minWidth: 210 }}>
+                      <div style={{ color: "var(--silver-50)" }}>{run.definition.name}</div>
+                      <div className="mono muted" style={{ fontSize: 10.5 }}>
+                        {run.id}
+                      </div>
+                    </td>
+                    <td style={{ minWidth: 150 }}>
+                      <div className="mono">v{run.version.version}</div>
+                      <div className="mono muted" style={{ fontSize: 10.5 }}>
+                        {run.deployment.id}
+                      </div>
+                    </td>
+                    <td style={{ minWidth: 145 }}>
+                      <BudgetCompact run={run} />
+                    </td>
+                    <td>
+                      {run.latestCheckpoint ? (
+                        <>
+                          <div>{run.latestCheckpoint.cursor.phase}</div>
+                          <div className="mono muted" style={{ fontSize: 10.5 }}>
+                            iter {run.latestCheckpoint.cursor.iteration} · seq{" "}
+                            {run.latestCheckpoint.sequence}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="muted">none</span>
+                      )}
+                    </td>
+                    <td>
+                      {run.attention.open > 0 ? (
+                        <span className="pill warn">
+                          <span className="dot" />
+                          {run.attention.open} open
+                        </span>
+                      ) : (
+                        <span className="muted">clear</span>
+                      )}
+                    </td>
+                    <td className="mono">{formatRelativeTime(run.updatedAt)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`View Worker run ${run.id}`}
+                        onClick={() => navigate(`/runs/worker/${encodeURIComponent(run.id)}`)}
+                      >
+                        Inspect
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {accessibleState.kind === "empty" && (
+                  <tr>
+                    <td colSpan={8} className="muted" style={{ padding: 22, textAlign: "center" }}>
+                      <AsyncStateBoundary state={accessibleState} inline />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
         {loadMoreError && (
           <div role="alert" style={{ color: "var(--danger)", marginTop: 10 }}>
             {loadMoreError}
@@ -300,6 +326,28 @@ export function WorkerRunsView() {
         )}
       </div>
     </>
+  );
+}
+
+function WorkerFirstRun({ onStart }: { onStart: () => void }) {
+  return (
+    <section className="card" aria-labelledby="worker-first-run-title" style={{ padding: 22 }}>
+      <div role="status" aria-live="polite">
+        <h2 id="worker-first-run-title" className="h3" style={{ fontSize: 15 }}>
+          No Worker runs yet
+        </h2>
+        <p className="muted" style={{ fontSize: 13, marginTop: 6, maxWidth: 620 }}>
+          A Worker is an agent that runs on its own when a schedule, webhook, or event wakes it,
+          within the time, cost, and permission limits you set. Its runs, approvals, and checkpoints
+          appear here.
+        </p>
+      </div>
+      <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={onStart}>
+          Describe a Worker in the Builder
+        </button>
+      </div>
+    </section>
   );
 }
 
