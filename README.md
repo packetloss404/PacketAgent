@@ -73,7 +73,7 @@ PacketAgent is not trying to match hosted AI app builders feature-for-feature. I
 - **Honest about the gap with hosted.** The deferred hosted-only capabilities and what a future "PacketAgent Cloud" product would need to ship them are inventoried in [CLOUD.md](CLOUD.md). That document is for strategic reference, not a roadmap commitment - self-host stays the default.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](#license)
-![Version](https://img.shields.io/badge/version-v0.1.0-blue.svg)
+![Version](https://img.shields.io/badge/version-v0.2.0-blue.svg)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.5.0-brightgreen.svg)](https://nodejs.org)
 [![Built with TypeScript](https://img.shields.io/badge/built%20with-TypeScript-blue.svg)](https://www.typescriptlang.org)
 [![React 19](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev)

@@ -298,7 +298,7 @@ export default function AuthPage({ mode }: { mode: "sign-in" | "sign-up" }) {
           }}
         >
           <span className="mono muted" style={{ fontSize: 11 }}>
-            © PacketAgent · v0.1.0
+            © PacketAgent · v{brand.version}
           </span>
           <span className="mono muted" style={{ fontSize: 11, marginLeft: "auto" }}>
             self-hosted · MIT

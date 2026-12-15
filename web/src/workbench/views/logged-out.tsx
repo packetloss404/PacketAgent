@@ -4,7 +4,7 @@ import { useAuth } from "@/context/auth-state";
 import { brand } from "@/config/brand";
 import { I } from "../icons";
 
-const VERSION = "v0.1.0";
+const VERSION = `v${brand.version}`;
 
 export function LoggedOutView({ onSignIn: _onSignIn }: { onSignIn: () => void }) {
   const { signIn } = useAuth();
