@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
 import { login } from "./packetagent-services";
-import { resetStoreForTests, type WorkspaceRole } from "./packetagent-store";
+import {
+  clearStoreCacheForTests,
+  createSeedStore,
+  resetStoreForTests,
+  setManagedPostgresStoreClientFactoryForTests,
+  type ManagedPostgresStoreQueryResult,
+  type WorkspaceRole,
+} from "./packetagent-store";
 import { workflowRoutes } from "./workflow-routes";
 import { ProviderRouter, resetDefaultRouterForTests, setDefaultRouter } from "./providers/router";
 import type { LLMProvider, ProviderCallOptions, ProviderCallResult } from "./providers/types";
@@ -32,6 +39,56 @@ test("workflow routes require authentication", async () => {
 
   assert.equal(response.status, 401);
   assert.deepEqual(body, { error: "authentication required" });
+});
+
+test("workflow routes authenticate through the async store in managed-Postgres mode", async () => {
+  const previousStore = process.env.PACKETAGENT_STORE;
+  const previousUrl = process.env.PACKETAGENT_DATABASE_URL;
+  const payload = JSON.stringify(createSeedStore());
+  const restoreFactory = setManagedPostgresStoreClientFactoryForTests(() => ({
+    async query<TRow extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+    ): Promise<ManagedPostgresStoreQueryResult<TRow>> {
+      const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
+      if (normalized.startsWith("select payload from packetagent_document_store")) {
+        return { rows: [{ payload } as unknown as TRow] };
+      }
+      return { rows: [] };
+    },
+  }));
+
+  try {
+    process.env.PACKETAGENT_STORE = "postgres";
+    process.env.PACKETAGENT_DATABASE_URL =
+      "postgres://packetagent:secret@db.example.com/packetagent";
+    clearStoreCacheForTests();
+    const app = createTestApp();
+
+    // The synchronous session restore throws the managed-store boundary error
+    // here; the async one resolves the (unknown) session and answers 401.
+    for (const [method, path] of [
+      ["GET", "/api/app/workflow/templates"],
+      ["POST", "/api/app/workflow/templates/any/apply"],
+      ["POST", "/api/app/workflow/generate-from-prompt"],
+      ["POST", "/api/app/workflow/plan-mode"],
+      ["POST", "/api/app/workflow/plan-mode/apply"],
+      ["GET", "/api/app/workflow/brief"],
+    ] as const) {
+      const response = await app.request(path, {
+        method,
+        headers: { cookie: "packetagent_session=session_unknown.secret" },
+      });
+      assert.equal(response.status, 401, `${method} ${path}`);
+      assert.deepEqual(await response.json(), { error: "authentication required" });
+    }
+  } finally {
+    restoreFactory();
+    if (previousStore === undefined) delete process.env.PACKETAGENT_STORE;
+    else process.env.PACKETAGENT_STORE = previousStore;
+    if (previousUrl === undefined) delete process.env.PACKETAGENT_DATABASE_URL;
+    else process.env.PACKETAGENT_DATABASE_URL = previousUrl;
+    clearStoreCacheForTests();
+  }
 });
 
 test("workflow route reports invalid JSON bodies as bad requests", async () => {
