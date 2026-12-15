@@ -41,7 +41,6 @@ import type {
   BootstrapPayload,
   ConfirmWorkflowReleaseInput,
   ProviderRecord,
-  PublicDashboardPayload,
   RunAgentInput,
   RunAgentResponse,
   SaveAgentInput,
@@ -365,7 +364,6 @@ export const api = {
     invitationToken?: string;
   }) => j<Session>("/api/auth/register", { method: "POST", body: JSON.stringify(body) }),
   signOut: () => j<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
-  getPublicDashboard: () => j<PublicDashboardPayload>("/api/activation"),
   getBootstrap: () => j<BootstrapPayload>("/api/app/bootstrap"),
   getActivationDetail: () => j<ActivationDetailPayload>("/api/app/activation"),
   getHostInfo: () => j<{ lanIps: string[]; port: number }>("/api/app/host-info"),

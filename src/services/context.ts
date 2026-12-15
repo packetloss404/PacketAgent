@@ -53,23 +53,6 @@ export type AuthenticatedContext = {
 
 export const INVITATION_EMAIL_JOB_TYPE = "invitation.email";
 
-export async function listPublicActivationSummaries() {
-  const data = await loadStoreAsync();
-  const summaries = [];
-  for (const workspace of data.workspaces) {
-    const status = await syncWorkspaceActivation(workspace.id, false, {
-      type: "system",
-      id: "public-read",
-    });
-    summaries.push({
-      subject: toSubject(workspace.id),
-      status,
-      summary: buildActivationSummaryCard(status),
-    });
-  }
-  return summaries;
-}
-
 export async function getPublicActivationSummary(workspaceId: string) {
   const data = await loadStoreAsync();
   const workspace = data.workspaces.find((entry) => entry.id === workspaceId);
