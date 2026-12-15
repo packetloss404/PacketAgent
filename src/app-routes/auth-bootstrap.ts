@@ -5,6 +5,7 @@ import {
   clearCsrfCookie,
   rejectCrossOriginPrivateMutation,
 } from "../route-security.js";
+import { rejectCrossSiteAuthRequestOrThrow } from "../security/auth-request-guard.js";
 import { buildIntegrationMarketplace } from "../integration-marketplace.js";
 import {
   inspectIntegrationSandbox,
@@ -38,7 +39,13 @@ import {
 } from "../packetagent-services.js";
 import { loadStoreAsync } from "../packetagent-store.js";
 import { errorResponse, requireWorkspacePermission } from "./shared.js";
-import { AUTH_RATE_LIMIT, INVITATION_RATE_LIMIT, enforceRateLimit } from "./rate-limit.js";
+import {
+  AUTH_ACCOUNT_RATE_LIMIT,
+  AUTH_RATE_LIMIT,
+  INVITATION_RATE_LIMIT,
+  enforceAccountRateLimit,
+  enforceRateLimit,
+} from "./rate-limit.js";
 
 export function resetAppRouteSecurityForTests() {
   // Security state is store-backed; tests reset it through resetStoreForTests().
@@ -318,6 +325,7 @@ export function registerAuthBootstrapRoutes(app: Hono): void {
 
   app.post("/auth/register", async (c) => {
     try {
+      rejectCrossSiteAuthRequestOrThrow(c);
       const body = (await c.req.json()) as {
         email?: string;
         password?: string;
@@ -327,6 +335,14 @@ export function registerAuthBootstrapRoutes(app: Hono): void {
       // Combine IP + submitted email so one attacker can't exhaust the shared
       // login/register bucket and lock every account out (see clientKey()).
       await enforceRateLimit(c, "auth:register", AUTH_RATE_LIMIT, body.email);
+      // Per-account bucket without the client address, so spraying one account
+      // from many addresses is limited too.
+      await enforceAccountRateLimit(
+        c,
+        "auth:register:account",
+        AUTH_ACCOUNT_RATE_LIMIT,
+        body.email,
+      );
       const result = await registerAsync({
         email: body.email ?? "",
         password: body.password ?? "",
@@ -344,10 +360,14 @@ export function registerAuthBootstrapRoutes(app: Hono): void {
 
   app.post("/auth/login", async (c) => {
     try {
+      rejectCrossSiteAuthRequestOrThrow(c);
       const body = (await c.req.json()) as { email?: string; password?: string };
       // Combine IP + submitted email so one attacker can't exhaust the shared
       // login/register bucket and lock every account out (see clientKey()).
       await enforceRateLimit(c, "auth:login", AUTH_RATE_LIMIT, body.email);
+      // Per-account bucket without the client address, so spraying one account
+      // from many addresses is limited too.
+      await enforceAccountRateLimit(c, "auth:login:account", AUTH_ACCOUNT_RATE_LIMIT, body.email);
       const result = await loginAsync({
         email: body.email ?? "",
         password: body.password ?? "",

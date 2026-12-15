@@ -371,3 +371,70 @@ test("job creation rejects agent runs outside the authenticated workspace", asyn
     error: "agent.run payload.agentId must reference an agent in this workspace",
   });
 });
+
+test("job creation rejects reserved system job namespaces", async () => {
+  resetStoreForTests();
+  const app = createTestApp();
+  const alpha = login({ email: "alpha@packetagent.local", password: "demo12345" });
+  const reservedTypes = [
+    "alerts.evaluate",
+    "alerts.deliver",
+    "metrics.snapshot",
+    "worker.run",
+    "worker.activate.cron",
+    "worker.cron.project",
+    "worker.attention.deadline",
+    "worker.notification.deliver",
+    "worker.observability.retention",
+    "invitation.email",
+    "jobs.retention",
+    " Alerts.Evaluate",
+  ];
+
+  for (const type of reservedTypes) {
+    const response = await app.request("/api/app/jobs", {
+      method: "POST",
+      headers: { ...authHeaders(alpha.cookieValue), "content-type": "application/json" },
+      body: JSON.stringify({ type, payload: { retentionDays: 0, thresholds: {} } }),
+    });
+    assert.equal(response.status, 400, `expected ${type} to be rejected`);
+    assert.deepEqual(await response.json(), { error: "job type is reserved for the runtime" });
+  }
+
+  const jobsResponse = await app.request("/api/app/jobs?limit=100", {
+    headers: authHeaders(alpha.cookieValue),
+  });
+  const jobsBody = (await jobsResponse.json()) as { jobs: Array<{ type: string }> };
+  assert.equal(
+    jobsBody.jobs.some((job) => reservedTypes.includes(job.type)),
+    false,
+    "reserved job types must not be enqueued",
+  );
+});
+
+test("job creation still accepts agent.run and non-reserved job types", async () => {
+  resetStoreForTests();
+  const app = createTestApp();
+  const alpha = login({ email: "alpha@packetagent.local", password: "demo12345" });
+
+  for (const payload of [
+    { type: "agent.run", payload: { agentId: "agent_alpha_support" } },
+    { type: "test.custom" },
+    { type: "workers.custom" },
+  ]) {
+    const response = await app.request("/api/app/jobs", {
+      method: "POST",
+      headers: { ...authHeaders(alpha.cookieValue), "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(response.status, 201, `expected ${payload.type} to be accepted`);
+  }
+
+  const missingType = await app.request("/api/app/jobs", {
+    method: "POST",
+    headers: { ...authHeaders(alpha.cookieValue), "content-type": "application/json" },
+    body: JSON.stringify({ type: 42 }),
+  });
+  assert.equal(missingType.status, 400);
+  assert.deepEqual(await missingType.json(), { error: "type is required" });
+});

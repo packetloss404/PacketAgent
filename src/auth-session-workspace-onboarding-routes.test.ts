@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Hono } from "hono";
 import { appRoutes, resetAppRouteSecurityForTests } from "./app-routes.js";
-import { SESSION_COOKIE_NAME } from "./auth-utils.js";
+import { parseSessionCookieValue, SESSION_COOKIE_NAME } from "./auth-utils.js";
 import { enforcePrivateAppMutationSecurity } from "./route-security.js";
 import {
   PACKETAGENT_INVITATION_EMAIL_MODE_ENV,
@@ -20,6 +20,7 @@ import {
   setInvitationEmailFetchForTests,
 } from "./invitation-email-delivery.js";
 import { INVITATION_EMAIL_JOB_TYPE, login } from "./packetagent-services.js";
+import { SESSION_LAST_ACCESS_WRITE_INTERVAL_MS } from "./services/auth.js";
 import {
   clearStoreCacheForTests,
   listInvitationEmailDeliveriesIndexed,
@@ -129,6 +130,91 @@ test("login rejects invalid credentials with route-level 401 response", async ()
 
   assert.equal(response.status, 401);
   assert.deepEqual(body, { error: "invalid email or password" });
+});
+
+test("login and register reject cross-site and non-JSON requests", async () => {
+  resetStoreForTests();
+  resetAppRouteSecurityForTests();
+  const app = createTestApp();
+  const usersBefore = loadStore().users.length;
+  const credentials = JSON.stringify({ email: "alpha@packetagent.local", password: "demo12345" });
+  const registration = JSON.stringify({
+    email: "csrf.victim@example.com",
+    password: "demo12345",
+    displayName: "Csrf Victim",
+  });
+
+  for (const [path, body] of [
+    ["/api/auth/login", credentials],
+    ["/api/auth/register", registration],
+  ] as const) {
+    // A cross-site HTML form post: text/plain body, foreign Origin.
+    const formPost = await app.request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        Origin: "https://evil.example",
+        Host: "localhost",
+        "Sec-Fetch-Site": "cross-site",
+      },
+      body,
+    });
+    assert.equal(formPost.status, 403, `${path} cross-site form post`);
+    assert.deepEqual(await formPost.json(), { error: "cross-origin requests are not allowed" });
+    assert.equal(formPost.headers.get("set-cookie"), null);
+
+    const foreignOrigin = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: "https://evil.example" },
+      body,
+    });
+    assert.equal(foreignOrigin.status, 403, `${path} foreign origin`);
+
+    const opaqueOrigin = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: "null" },
+      body,
+    });
+    assert.equal(opaqueOrigin.status, 403, `${path} opaque origin`);
+
+    const sameSite = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", "Sec-Fetch-Site": "same-site" },
+      body,
+    });
+    assert.equal(sameSite.status, 403, `${path} same-site sibling`);
+
+    const plainText = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body,
+    });
+    assert.equal(plainText.status, 415, `${path} text/plain`);
+    assert.deepEqual(await plainText.json(), { error: "content-type must be application/json" });
+
+    const urlEncoded = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "email=alpha%40packetagent.local&password=demo12345",
+    });
+    assert.equal(urlEncoded.status, 415, `${path} form-urlencoded`);
+  }
+
+  assert.equal(loadStore().users.length, usersBefore, "no account may be created");
+
+  // Same-origin browser sign-in keeps working.
+  const sameOrigin = await app.request("/api/auth/login", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      Origin: "http://localhost",
+      Host: "localhost",
+      "Sec-Fetch-Site": "same-origin",
+    },
+    body: credentials,
+  });
+  assert.equal(sameOrigin.status, 200);
+  assert.match(sameOrigin.headers.get("set-cookie") ?? "", new RegExp(`${SESSION_COOKIE_NAME}=`));
 });
 
 test("auth routes rate limit repeated local attempts", async () => {
@@ -289,13 +375,25 @@ test(
         });
         assert.equal(response.status, 401);
       }
-      const buckets = loadStore().rateLimits ?? [];
+      const allBuckets = loadStore().rateLimits ?? [];
+      // One client+email bucket and one per-account bucket.
+      assert.equal(allBuckets.length, 2);
+      assert.equal(
+        allBuckets.filter((entry) => /^auth:login:account:sha256:[a-f0-9]{64}$/.test(entry.id))
+          .length,
+        1,
+      );
+      const buckets = allBuckets.filter((entry) => !entry.id.startsWith("auth:login:account:"));
       assert.equal(buckets.length, 1);
       assert.match(buckets[0]?.id ?? "", /^auth:login:sha256:[a-f0-9]{64}$/);
       assert.equal(buckets[0]?.id.includes("203.0.113.12"), false);
+      assert.equal(
+        allBuckets.some((entry) => entry.id.includes("alpha@packetagent.local")),
+        false,
+      );
       assert.deepEqual(rateLimitSqliteSnapshot(process.env.PACKETAGENT_DB_PATH), {
         appRecordRateLimits: 0,
-        buckets: 1,
+        buckets: 2,
         count: 20,
       });
 
@@ -311,7 +409,7 @@ test(
       assert.deepEqual(await limited.json(), { error: "too many requests" });
       assert.deepEqual(rateLimitSqliteSnapshot(process.env.PACKETAGENT_DB_PATH), {
         appRecordRateLimits: 0,
-        buckets: 1,
+        buckets: 2,
         count: 21,
       });
     } finally {
@@ -324,6 +422,92 @@ test(
     }
   },
 );
+
+test("authenticated reads do not write the store until lastAccessedAt is stale (sqlite)", async () => {
+  const previousStore = process.env.PACKETAGENT_STORE;
+  const previousDbPath = process.env.PACKETAGENT_DB_PATH;
+  const tempDir = mkdtempSync(join(tmpdir(), "packetagent-session-touch-"));
+  const dbPath = join(tempDir, "packetagent.sqlite");
+  let observer: DatabaseSync | null = null;
+
+  try {
+    process.env.PACKETAGENT_STORE = "sqlite";
+    process.env.PACKETAGENT_DB_PATH = dbPath;
+    resetStoreForTests();
+    resetAppRouteSecurityForTests();
+    const app = createTestApp();
+
+    const loginResponse = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "alpha@packetagent.local", password: "demo12345" }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const cookie = cookieValue(loginResponse);
+    const sessionId = parseSessionCookieValue(cookie)?.sessionId;
+    assert.ok(sessionId);
+
+    // PRAGMA data_version on a long-lived connection changes whenever any
+    // other connection commits a write to the database.
+    observer = new DatabaseSync(dbPath);
+    const dataVersion = () =>
+      (observer!.prepare("pragma data_version").get() as { data_version: number }).data_version;
+    const sessionRow = () =>
+      JSON.parse(
+        (
+          observer!
+            .prepare("select payload from app_records where collection = 'sessions' and id = ?")
+            .get(sessionId) as { payload: string }
+        ).payload,
+      ) as { lastAccessedAt: string };
+
+    const freshVersion = dataVersion();
+    const freshLastAccess = sessionRow().lastAccessedAt;
+    for (let index = 0; index < 3; index += 1) {
+      const response = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+      assert.equal(response.status, 200);
+      assert.equal(((await response.json()) as { authenticated: boolean }).authenticated, true);
+    }
+    assert.equal(dataVersion(), freshVersion, "a fresh session must not trigger a store write");
+    assert.equal(sessionRow().lastAccessedAt, freshLastAccess);
+
+    const staleLastAccess = new Date(
+      Date.now() - SESSION_LAST_ACCESS_WRITE_INTERVAL_MS - 60_000,
+    ).toISOString();
+    mutateStore((data) => {
+      const session = data.sessions.find((entry) => entry.id === sessionId);
+      assert.ok(session);
+      session.lastAccessedAt = staleLastAccess;
+    });
+    const staleVersion = dataVersion();
+
+    const refreshed = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+    assert.equal(refreshed.status, 200);
+    assert.notEqual(dataVersion(), staleVersion, "a stale session must be refreshed");
+    const refreshedLastAccess = sessionRow().lastAccessedAt;
+    assert.ok(Date.parse(refreshedLastAccess) > Date.parse(staleLastAccess));
+
+    const afterRefreshVersion = dataVersion();
+    const again = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+    assert.equal(again.status, 200);
+    assert.equal(dataVersion(), afterRefreshVersion, "refresh is throttled");
+
+    // Expiry semantics are unchanged: an expired session is rejected.
+    mutateStore((data) => {
+      const session = data.sessions.find((entry) => entry.id === sessionId);
+      assert.ok(session);
+      session.expiresAt = new Date(Date.now() - 1_000).toISOString();
+    });
+    const expired = await app.request("/api/auth/session", { headers: authHeaders(cookie) });
+    assert.equal(((await expired.json()) as { authenticated: boolean }).authenticated, false);
+  } finally {
+    observer?.close();
+    clearStoreCacheForTests();
+    restoreEnv("PACKETAGENT_STORE", previousStore);
+    restoreEnv("PACKETAGENT_DB_PATH", previousDbPath);
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
 
 function rateLimitSqliteSnapshot(dbPath: string | undefined) {
   assert.ok(dbPath, "expected PACKETAGENT_DB_PATH");
@@ -346,6 +530,37 @@ function rateLimitSqliteSnapshot(dbPath: string | undefined) {
     db.close();
   }
 }
+
+test("per-account auth bucket limits one account sprayed from many addresses", async () => {
+  const previousTrustProxy = process.env.PACKETAGENT_TRUST_PROXY;
+  const previousMax = process.env.PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS;
+  try {
+    process.env.PACKETAGENT_TRUST_PROXY = "true";
+    process.env.PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS = "3";
+    resetStoreForTests();
+    resetAppRouteSecurityForTests();
+    const app = createTestApp();
+    const attempt = (address: string, email = "alpha@packetagent.local") =>
+      app.request("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": address },
+        body: JSON.stringify({ email, password: "wrong-password" }),
+      });
+
+    for (let index = 0; index < 3; index += 1) {
+      assert.equal((await attempt(`198.51.100.${index + 1}`)).status, 401);
+    }
+    const limited = await attempt("198.51.100.200", "ALPHA@packetagent.local ");
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get("retry-after")) > 0);
+
+    // Other accounts are unaffected.
+    assert.equal((await attempt("198.51.100.201", "beta@packetagent.local")).status, 401);
+  } finally {
+    restoreEnv("PACKETAGENT_TRUST_PROXY", previousTrustProxy);
+    restoreEnv("PACKETAGENT_AUTH_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS", previousMax);
+  }
+});
 
 test("rate limit client keys only trust forwarded headers when enabled", async () => {
   const previousTrustProxy = process.env.PACKETAGENT_TRUST_PROXY;
@@ -448,7 +663,8 @@ test("distributed rate limiter receives hashed auth and invitation bucket checks
     });
     assert.equal(invitationResponse.status, 400);
 
-    assert.equal(calls.length, 2);
+    // Login checks the client+email bucket and the per-account bucket.
+    assert.equal(calls.length, 3);
     assert.equal(calls[0]?.url, "https://limits.example/check");
     assert.equal(calls[0]?.headers.get("authorization"), "Bearer shared-secret");
     assert.equal(calls[0]?.body.scope, "auth:login");
@@ -456,9 +672,13 @@ test("distributed rate limiter receives hashed auth and invitation bucket checks
     assert.equal(String(calls[0]?.body.bucketId).includes("203.0.113.40"), false);
     assert.equal(calls[0]?.body.maxAttempts, 20);
     assert.equal(calls[0]?.body.windowMs, 60_000);
-    assert.equal(calls[1]?.body.scope, "invitation:create");
-    assert.match(String(calls[1]?.body.bucketId), /^invitation:create:sha256:[a-f0-9]{64}$/);
-    assert.equal(String(calls[1]?.body.bucketId).includes("203.0.113.41"), false);
+    assert.equal(calls[1]?.body.scope, "auth:login:account");
+    assert.match(String(calls[1]?.body.bucketId), /^auth:login:account:sha256:[a-f0-9]{64}$/);
+    assert.equal(calls[1]?.body.maxAttempts, 100);
+    assert.equal(calls[1]?.body.windowMs, 15 * 60_000);
+    assert.equal(calls[2]?.body.scope, "invitation:create");
+    assert.match(String(calls[2]?.body.bucketId), /^invitation:create:sha256:[a-f0-9]{64}$/);
+    assert.equal(String(calls[2]?.body.bucketId).includes("203.0.113.41"), false);
     assert.equal(
       (loadStore().rateLimits ?? []).some((entry) => entry.id.startsWith("auth:login:")),
       true,

@@ -85,6 +85,21 @@ export async function getPublicActivationSummary(workspaceId: string) {
   };
 }
 
+/**
+ * Activation summary for a workspace the given user belongs to, or null when
+ * the workspace does not exist or the user is not a member. Callers must have
+ * authenticated the user; the null result deliberately does not distinguish a
+ * missing workspace from one the user cannot see.
+ */
+export async function getMemberActivationSummary(userId: string, workspaceId: string) {
+  const data = await loadStoreAsync();
+  const isMember = data.memberships.some(
+    (entry) => entry.workspaceId === workspaceId && entry.userId === userId,
+  );
+  if (!isMember) return null;
+  return getPublicActivationSummary(workspaceId);
+}
+
 export function stringOrUndefined(value: unknown): string | undefined {
   const next = String(value ?? "").trim();
   return next || undefined;

@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { requirePrivateWorkspaceRole } from "./rbac.js";
+import { requirePrivateWorkspaceRoleAsync } from "./rbac.js";
 import { getDefaultRouter } from "./providers/router.js";
 import { recordedStream } from "./providers/ledger.js";
 import type { ProviderEffort, ProviderMessage, ProviderToolDef } from "./providers/types.js";
@@ -43,7 +43,7 @@ export const llmStreamRoutes = new Hono();
 llmStreamRoutes.post("/stream", async (c) => {
   let workspaceId: string;
   try {
-    workspaceId = requirePrivateWorkspaceRole(c, "member").workspace.id;
+    workspaceId = (await requirePrivateWorkspaceRoleAsync(c, "member")).workspace.id;
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -126,9 +126,9 @@ llmStreamRoutes.post("/stream", async (c) => {
   });
 });
 
-llmStreamRoutes.post("/cancel/:streamId", (c) => {
+llmStreamRoutes.post("/cancel/:streamId", async (c) => {
   try {
-    const workspaceId = requirePrivateWorkspaceRole(c, "member").workspace.id;
+    const workspaceId = (await requirePrivateWorkspaceRoleAsync(c, "member")).workspace.id;
     const streamId = c.req.param("streamId");
     const entry = inflight.get(streamId);
     // Streams owned by another workspace are indistinguishable from unknown ids.
