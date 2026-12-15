@@ -58,6 +58,11 @@ export function ConfirmDialog({
       className="confirm-dialog"
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
+      onClose={() => {
+        // The browser can force-close a modal (a repeated Escape) without a
+        // cancelable event; report it so the caller's state stays in sync.
+        if (open && !busy) onCancel();
+      }}
       onCancel={(event) => {
         // Escape. Keep the element in sync with React state instead of letting
         // the browser close it behind the caller's back.

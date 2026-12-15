@@ -205,9 +205,21 @@ export function AgentImportDialog({
         event.preventDefault();
         onClose();
       }}
+      onClose={() => {
+        // The browser can force-close a modal (a repeated Escape); keep React in sync.
+        onClose();
+      }}
       onMouseDown={(event) => {
-        // A press on the dialog box itself (outside the content) is a backdrop click.
-        if (event.target === event.currentTarget) onClose();
+        // Only a press outside the dialog's box is a backdrop click. Its padding
+        // and scrollbar also target the <dialog>, so compare coordinates.
+        if (event.target !== event.currentTarget) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        const inside =
+          event.clientX >= box.left &&
+          event.clientX <= box.right &&
+          event.clientY >= box.top &&
+          event.clientY <= box.bottom;
+        if (!inside) onClose();
       }}
     >
       <section>

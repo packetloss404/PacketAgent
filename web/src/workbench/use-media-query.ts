@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 /** Below this width the sidebar becomes an off-canvas drawer (keep in sync with workbench.css). */
 export const DRAWER_BREAKPOINT_PX = 860;
@@ -12,8 +12,10 @@ function matches(query: string): boolean {
 
 /** Subscribe to a CSS media query. Server render and non-DOM tests report `false`. */
 export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
+  // A stable subscribe keeps useSyncExternalStore from re-adding the listener
+  // on every render.
+  const subscribe = useCallback(
+    (onChange: () => void) => {
       if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
         return () => undefined;
       }
@@ -21,6 +23,10 @@ export function useMediaQuery(query: string): boolean {
       list.addEventListener("change", onChange);
       return () => list.removeEventListener("change", onChange);
     },
+    [query],
+  );
+  return useSyncExternalStore(
+    subscribe,
     () => matches(query),
     () => false,
   );

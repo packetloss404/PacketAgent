@@ -124,7 +124,14 @@ type BuilderModelRoutingPresetSurfacePayload = {
   };
 };
 
-async function j<T>(url: string, init?: RequestInit): Promise<T> {
+/**
+ * Background reads (polls) pass `silent: true` so a failing server does not
+ * raise the same "Server error" toast on every tick; callers show the state.
+ */
+type RequestOptions = RequestInit & { silent?: boolean };
+
+async function j<T>(url: string, requestInit?: RequestOptions): Promise<T> {
+  const { silent = false, ...init } = requestInit ?? {};
   const authEpoch = currentAuthEpoch();
   const csrfToken = csrfTokenForRequest(init);
   const response = await fetch(url, {
@@ -162,7 +169,7 @@ async function j<T>(url: string, init?: RequestInit): Promise<T> {
           description: "Please sign in again to continue.",
         });
       }
-    } else if (response.status >= 500) {
+    } else if (response.status >= 500 && !silent) {
       error.surfaced = true;
       pushExternalToast({
         tone: "error",
@@ -955,7 +962,7 @@ export const api = {
     j<{ shared: PublicSharePayload }>(`/api/public/share/${encodeURIComponent(token)}`).then(
       (p) => p.shared,
     ),
-  getOperationsHealth: () => j<unknown>("/api/app/operations/health"),
+  getOperationsHealth: () => j<unknown>("/api/app/operations/health", { silent: true }),
   listOperationsAlerts: (
     query: { severity?: string; since?: string; until?: string; limit?: number } = {},
   ) => {

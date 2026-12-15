@@ -822,6 +822,10 @@ app.use(
 
 if (existsSync("./web/dist/index.html")) {
   app.use("/*", serveStatic({ root: "./web/dist" }));
+  // A hashed bundle that no longer exists (a tab opened before a redeploy)
+  // must 404, not receive index.html: the client then reloads once instead of
+  // failing a module MIME check.
+  app.get("/assets/*", (c) => c.text("Not found", 404));
   app.get("*", serveStatic({ path: "./web/dist/index.html" }));
 }
 

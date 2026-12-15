@@ -1020,6 +1020,9 @@
     left: 0;
     z-index: 50;
     width: min(280px, 86vw);
+    /* Short or landscape phones: keep the nav and sign-out reachable. */
+    overflow-y: auto;
+    overscroll-behavior: contain;
     transform: translateX(-100%);
     visibility: hidden;
     transition:
