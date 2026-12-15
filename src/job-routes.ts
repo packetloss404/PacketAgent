@@ -74,6 +74,13 @@ async function validateJobInput(
     throw badRequest("maxAttempts must be a positive integer");
   }
   if (body.type === "agent.run") {
+    // Jobs created through this API are user-initiated. A schedule or webhook
+    // trigger kind would skip the manual tool-launch approval, so only the
+    // manual kind is accepted here; the runtime enqueues the others itself.
+    const triggerKind = body.payload?.triggerKind;
+    if (triggerKind !== undefined && triggerKind !== "manual") {
+      throw badRequest('agent.run jobs created through the API must use triggerKind "manual"');
+    }
     const agentId = body.payload?.agentId;
     if (typeof agentId !== "string") throw badRequest("agent.run payload.agentId is required");
     const data = await loadStoreAsync();
@@ -114,7 +121,10 @@ jobRoutes.post("/", async (c) => {
     const job = await enqueueJobAsync({
       workspaceId: workspace.id,
       type: body.type as string,
-      payload: body.payload ?? {},
+      payload:
+        body.type === "agent.run"
+          ? { ...(body.payload ?? {}), triggerKind: "manual" }
+          : (body.payload ?? {}),
       ...(body.scheduledAt ? { scheduledAt: body.scheduledAt } : {}),
       ...(body.cron ? { cron: body.cron } : {}),
       ...(body.maxAttempts !== undefined ? { maxAttempts: body.maxAttempts } : {}),

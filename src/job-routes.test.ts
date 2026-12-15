@@ -361,7 +361,7 @@ test("job creation rejects agent runs outside the authenticated workspace", asyn
     headers: { ...authHeaders(alpha.cookieValue), "content-type": "application/json" },
     body: JSON.stringify({
       type: "agent.run",
-      payload: { agentId: "agent_beta_dependency_watch", triggerKind: "schedule" },
+      payload: { agentId: "agent_beta_dependency_watch" },
     }),
   });
   const body = await response.json();
@@ -437,4 +437,31 @@ test("job creation still accepts agent.run and non-reserved job types", async ()
   });
   assert.equal(missingType.status, 400);
   assert.deepEqual(await missingType.json(), { error: "type is required" });
+});
+
+test("API-created agent.run jobs cannot skip manual tool approval", async () => {
+  resetStoreForTests();
+  const app = createTestApp();
+  const alpha = login({ email: "alpha@packetagent.local", password: "demo12345" });
+
+  for (const triggerKind of ["schedule", "webhook"]) {
+    const response = await app.request("/api/app/jobs", {
+      method: "POST",
+      headers: { ...authHeaders(alpha.cookieValue), "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "agent.run",
+        payload: { agentId: "agent_alpha_support", triggerKind },
+      }),
+    });
+    assert.equal(response.status, 400, `expected triggerKind ${triggerKind} to be rejected`);
+  }
+
+  const accepted = await app.request("/api/app/jobs", {
+    method: "POST",
+    headers: { ...authHeaders(alpha.cookieValue), "content-type": "application/json" },
+    body: JSON.stringify({ type: "agent.run", payload: { agentId: "agent_alpha_support" } }),
+  });
+  assert.equal(accepted.status, 201);
+  const { job } = (await accepted.json()) as { job: { payload: { triggerKind?: string } } };
+  assert.equal(job.payload.triggerKind, "manual");
 });
