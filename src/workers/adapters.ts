@@ -104,6 +104,36 @@ export async function activateWorkerWebhookDelivery(
   });
 }
 
+export interface WorkerWebhookRefOwner {
+  readonly webhookRef: string;
+  readonly workspaceId: string;
+  readonly workerDefinitionId: string;
+  readonly workerDeploymentId: string;
+}
+
+/**
+ * Lists the active deployments, across every workspace, whose enabled webhook
+ * triggers use one of the given references. Webhook references are matched
+ * globally on the public route, so activation must keep them unique.
+ */
+export async function findActiveWorkerWebhookRefOwners(
+  webhookRefs: readonly string[],
+  loadStore: () => Promise<PacketAgentData> = defaultLoadStore,
+): Promise<readonly WorkerWebhookRefOwner[]> {
+  if (webhookRefs.length === 0) return [];
+  const wanted = new Set(webhookRefs);
+  const data = await loadStore();
+  return activeTriggerTargets(
+    data,
+    (trigger) => trigger.kind === "webhook" && wanted.has(trigger.webhookRef),
+  ).map((target) => ({
+    webhookRef: target.trigger.kind === "webhook" ? target.trigger.webhookRef : "",
+    workspaceId: target.deployment.workspaceId,
+    workerDefinitionId: target.deployment.workerDefinitionId,
+    workerDeploymentId: target.deployment.id,
+  }));
+}
+
 export async function activateWorkerQueueDelivery(
   input: WorkerQueueDeliveryInput,
   dependencies: WorkerActivationAdapterDependencies = {},
