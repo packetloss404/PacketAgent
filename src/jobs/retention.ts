@@ -7,8 +7,11 @@ import {
   type JobStatus,
   type PacketAgentData,
 } from "../packetagent-store.js";
-import type { WorkerBudgetReservationRecord } from "../workers/budget-types.js";
-import type { WorkerRunStatus } from "../workers/types.js";
+import {
+  resolveWorkerRollingBudgetPolicy,
+  type WorkerBudgetReservationRecord,
+} from "../workers/budget-types.js";
+import type { WorkerDeploymentStatus, WorkerRunStatus } from "../workers/types.js";
 
 /**
  * Terminal jobs are history, not work. Without a bound they accumulate forever,
@@ -183,12 +186,21 @@ export function pruneRunHistory(
   const reservations = Array.isArray(data.workerBudgetReservations)
     ? data.workerBudgetReservations
     : [];
+  // A reservation is summed by every later reservation in its workspace using
+  // the *reserving* run's window, which can be longer than the window the
+  // record itself was made under. Keep everything that the longest window any
+  // current reservation or live deployment in the workspace uses could count.
+  const workspaceWindowMs = longestRollingWindowByWorkspace(data, reservations);
   const reservationsToDrop = takeOldest(
     reservations.filter((record: WorkerBudgetReservationRecord) => {
       if (record.status !== "settled" && record.status !== "released") return false;
       if (!workerRunIsTerminal(record.workspaceId, record.workerRunId)) return false;
       const finishedAt = reservationFinishedAt(record);
-      return olderThan(finishedAt, Math.min(cutoff, nowMs - record.windowMs));
+      const windowMs = Math.max(
+        record.windowMs,
+        workspaceWindowMs.get(record.workspaceId) ?? record.windowMs,
+      );
+      return olderThan(finishedAt, Math.min(cutoff, nowMs - windowMs));
     }),
     reservationFinishedAt,
     budget,
@@ -235,6 +247,49 @@ export function pruneRunHistory(
   }
   result.activities = activitiesToDrop.size;
   return result;
+}
+
+/** Deployments that can no longer admit runs, so their windows no longer matter. */
+const INACTIVE_DEPLOYMENT_STATUSES: ReadonlySet<WorkerDeploymentStatus> =
+  new Set<WorkerDeploymentStatus>(["retired", "rejected", "revoked"]);
+
+/**
+ * The longest rolling-budget window per workspace across its reservation
+ * records and the pinned versions of its live (non-retired) deployments.
+ */
+function longestRollingWindowByWorkspace(
+  data: PacketAgentData,
+  reservations: readonly WorkerBudgetReservationRecord[],
+): Map<string, number> {
+  const longest = new Map<string, number>();
+  const note = (workspaceId: string, windowMs: unknown): void => {
+    if (typeof windowMs !== "number" || !Number.isFinite(windowMs) || windowMs <= 0) return;
+    longest.set(workspaceId, Math.max(longest.get(workspaceId) ?? 0, windowMs));
+  };
+  for (const record of reservations) note(record.workspaceId, record.windowMs);
+
+  const deployments = Array.isArray(data.workerDeployments) ? data.workerDeployments : [];
+  const live = deployments.filter(
+    (deployment) => !INACTIVE_DEPLOYMENT_STATUSES.has(deployment.status),
+  );
+  if (live.length === 0) return longest;
+  const versions = new Map(
+    (Array.isArray(data.workerVersions) ? data.workerVersions : []).map((version) => [
+      `${version.workspaceId}\u0000${version.id}`,
+      version,
+    ]),
+  );
+  for (const deployment of live) {
+    const version = versions.get(`${deployment.workspaceId}\u0000${deployment.workerVersionId}`);
+    const budgets = version?.content?.policy?.budgets;
+    if (!budgets) continue;
+    try {
+      note(deployment.workspaceId, resolveWorkerRollingBudgetPolicy(budgets).windowMs);
+    } catch {
+      // A malformed version policy is validated elsewhere; it must not stop pruning.
+    }
+  }
+  return longest;
 }
 
 function reservationFinishedAt(record: WorkerBudgetReservationRecord): string | undefined {
