@@ -50,24 +50,91 @@ test("a missing store file is seeded", () => {
   assert.ok(existsSync(DATA_FILE));
 });
 
-test("an unparseable store file is moved aside before seeding, never overwritten", () => {
+function withEnv<T>(values: Record<string, string | undefined>, run: () => T): T {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return run();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function corruptFiles(): string[] {
+  return readdirSync(dataDir).filter((name) => name.includes(".corrupt-"));
+}
+
+test("an unparseable store file is moved aside and startup is refused, never reseeded", () => {
   mkdirSync(dataDir, { recursive: true });
   const truncated = '{"users": [{"id": "user_real"';
+  writeFileSync(DATA_FILE, truncated);
+
+  withEnv({ PACKETAGENT_RESEED_ON_CORRUPT: undefined }, () => {
+    assert.throws(
+      () => store.loadStore(),
+      (error: Error) => {
+        assert.equal(error.name, "CorruptJsonStoreError");
+        assert.match(error.message, /could not be parsed/);
+        assert.match(error.message, /PACKETAGENT_RESEED_ON_CORRUPT=true/);
+        const corrupt = corruptFiles();
+        assert.equal(corrupt.length, 1);
+        assert.ok(error.message.includes(corrupt[0]!), "the error must name the preserved file");
+        return true;
+      },
+    );
+  });
+
+  const corrupt = corruptFiles();
+  assert.equal(readFileSync(join(dataDir, corrupt[0]!), "utf8"), truncated);
+  assert.equal(existsSync(DATA_FILE), false, "no seeded store (with demo logins) may be written");
+});
+
+test("a store that parses but fails normalization is also refused", () => {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(DATA_FILE, "null");
+  withEnv({ PACKETAGENT_RESEED_ON_CORRUPT: undefined }, () => {
+    assert.throws(() => store.loadStore(), { name: "CorruptJsonStoreError" });
+  });
+  assert.equal(existsSync(DATA_FILE), false);
+  assert.equal(corruptFiles().length, 1);
+});
+
+test("PACKETAGENT_RESEED_ON_CORRUPT=true opts into reseeding outside production", () => {
+  mkdirSync(dataDir, { recursive: true });
+  const truncated = '{"users": [';
   writeFileSync(DATA_FILE, truncated);
   const originalError = console.error;
   const logged: string[] = [];
   console.error = (message: string) => logged.push(message);
   try {
-    store.loadStore();
+    withEnv({ PACKETAGENT_RESEED_ON_CORRUPT: "true", NODE_ENV: "development" }, () => {
+      const data = store.loadStore();
+      assert.ok(data.workspaces.length > 0);
+    });
   } finally {
     console.error = originalError;
   }
-
-  const corrupt = readdirSync(dataDir).filter((name) => name.includes(".corrupt-"));
+  const corrupt = corruptFiles();
   assert.equal(corrupt.length, 1);
   assert.equal(readFileSync(join(dataDir, corrupt[0]!), "utf8"), truncated);
   assert.ok(JSON.parse(readFileSync(DATA_FILE, "utf8")));
-  assert.match(logged.join("\n"), /moved it to/);
+  assert.match(logged.join("\n"), /moved it to .*PACKETAGENT_RESEED_ON_CORRUPT=true/);
+});
+
+test("the reseed opt-in is ignored when NODE_ENV=production", () => {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(DATA_FILE, "{not json");
+  withEnv({ PACKETAGENT_RESEED_ON_CORRUPT: "true", NODE_ENV: "production" }, () => {
+    assert.throws(() => store.loadStore(), { name: "CorruptJsonStoreError" });
+  });
+  assert.equal(existsSync(DATA_FILE), false);
+  assert.equal(corruptFiles().length, 1);
 });
 
 test("a read failure other than a missing file is thrown, not reseeded", () => {
